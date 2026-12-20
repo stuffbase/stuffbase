@@ -1,0 +1,29 @@
+[package]
+name = "stuffbase"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/stuffbase/stuffbase"
+description = "Schema-driven SQLite object database and query engine"
+publish = false
+
+[dependencies]
+stuffbase-schema = { path = "crates/stuffbase-schema", features = ["serde"] }
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+icu_collator = "=2.2.0"
+icu_locale_core = "2.2.0"
+rusqlite = { version = "0.38", features = ["bundled", "collation", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[dev-dependencies]
+tiny_http = "0.12"
+
+[workspace]
+members = ["crates/stuffbase-schema"]
+resolver = "2"
+
+[profile.dev]
+debug = 0
