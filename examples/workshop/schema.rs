@@ -7,7 +7,12 @@ fields! {
     pub static WORKSHOP;
     Location: Value { room: Token, shelf: UInt }
     Reading: Value { station: Location, level: UInt, passed: bool }
-    Asset: Abstract { serial: Serial, received: DateTime, location: Option<Location> }
+    Asset: Abstract {
+        serial: Serial,
+        received: DateTime,
+        location: Option<Location>,
+        owner: Option<Link<Technician>>,
+    }
     Tool: Entity {
         asset: Parent<Asset>,
         enabled: bool,
@@ -17,6 +22,7 @@ fields! {
     }
     Cabinet: Entity { asset: Parent<Asset>, contents: List<Link<Asset>> }
     Loan: Entity { equipment: Link<Asset>, comment: Text }
+    Technician: Entity { name: Token }
 }
 
 pub fn seed(db: &mut Database<'_>) -> anyhow::Result<()> {
@@ -29,6 +35,7 @@ pub fn seed(db: &mut Database<'_>) -> anyhow::Result<()> {
             serial: Serial(Token::new(serial).unwrap()),
             received: DateTime("2025-04-03".into()),
             location: Some(location(n)),
+            owner: None,
         })
     };
     db.transaction(|w| {
@@ -61,7 +68,7 @@ pub fn seed(db: &mut Database<'_>) -> anyhow::Result<()> {
         }]
         .into();
         let second = w.insert(&tool)?;
-        w.insert(&Cabinet {
+        let cabinet = w.insert(&Cabinet {
             asset: asset("C-01", 1),
             contents: vec![Link::new(first as u128), Link::new(second as u128)].into(),
         })?;
@@ -69,6 +76,19 @@ pub fn seed(db: &mut Database<'_>) -> anyhow::Result<()> {
             equipment: Link::new(second as u128),
             comment: "夜班借用".into(),
         })?;
+        let owner = w.insert(&Technician {
+            name: Token::new("Alex").unwrap(),
+        })?;
+        w.insert(&Technician {
+            name: Token::new("Jo").unwrap(),
+        })?;
+        // One forward field, three useful queries: all assets, tools only,
+        // or cabinets only. The second technician has no incoming links.
+        for id in [first, second, cabinet] {
+            let mut item = w.get(id)?;
+            item["data"]["asset"]["owner"] = owner.to_string().into();
+            w.replace_data(id, item["type"].as_str().unwrap(), &item["data"])?;
+        }
         Ok(())
     })
 }

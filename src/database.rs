@@ -12,7 +12,7 @@ const APP_ID: i64 = 0x54444231; // TDB1
 
 // A mismatch must not silently reinterpret an existing database. Persist a
 // compatibility fingerprint only; model discovery always uses the host schema.
-fn fingerprint(schema: &Schema) -> Result<Vec<u8>> {
+pub(crate) fn fingerprint(schema: &Schema) -> Result<Vec<u8>> {
     let mut hash = Sha256::new();
     hash.update(b"stuffbase-format-2\0");
     let mut descriptor = schema.descriptor();
@@ -185,6 +185,14 @@ impl<'s> Database<'s> {
         Ok(item)
     }
 
+    /// Select fields and related objects on a single consistent snapshot.
+    pub fn get_selected(&self, id: i64, select: &crate::Select) -> Result<Value> {
+        let tx = self.db.unchecked_transaction()?;
+        let item = select.one(&Reader(self.schema), &tx, id)?;
+        tx.commit()?;
+        Ok(item)
+    }
+
     pub fn read<T: Named + DeserializeOwned>(&self, id: i64) -> Result<T> {
         check_type::<T>(self.schema)?;
         let mut item = self.get(id)?;
@@ -202,6 +210,11 @@ impl<'s> Database<'s> {
 
     pub fn model(&self) -> Value {
         query::class_model(&Reader(self.schema))
+    }
+
+    /// Validate a replayable browser query without reading any user records.
+    pub fn validate_saved_query(&self, bytes: &[u8]) -> Result<()> {
+        query::validate_saved(&Reader(self.schema), &self.db, bytes)
     }
 
     pub fn ids(&self) -> Result<Vec<i64>> {
@@ -295,6 +308,10 @@ impl Writer<'_, '_> {
 
     pub fn get(&self, id: i64) -> Result<Value> {
         load(self.db, self.schema, id)
+    }
+
+    pub fn get_selected(&self, id: i64, select: &crate::Select) -> Result<Value> {
+        select.one(&Reader(self.schema), self.db, id)
     }
 
     pub fn replace<T: Named + Serialize>(&mut self, id: i64, value: &T) -> Result<()> {

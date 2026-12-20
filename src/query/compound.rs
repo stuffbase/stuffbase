@@ -339,6 +339,17 @@ impl Query {
         }
         let mut links = BTreeSet::new();
         let page: Vec<_> = groups.into_iter().skip(skip).take(self.limit).collect();
+        let mut projected = if let Some(selection) = &self.select {
+            // Keep repetitions across buckets in the aggregate result budget.
+            let ids: Vec<_> = page
+                .iter()
+                .flat_map(|g| g.samples)
+                .filter(|&id| id != 0)
+                .collect();
+            Some(projection::project(adapter, db, &self.class, selection, &ids)?.into_iter())
+        } else {
+            None
+        };
         let cards = if self.cards == Some(true) {
             let ids = page
                 .iter()
@@ -359,7 +370,10 @@ impl Query {
                     .collect();
                 let filters = paths::replay(&parts, fields)?;
                 let mut result = json!({"parts":parts,"count":group.count,"filters":filters});
-                if let Some(cards) = &cards {
+                if let Some(rows) = &mut projected {
+                    let count = group.samples.iter().take_while(|&&id| id != 0).count();
+                    result["samples"] = Value::Array(rows.by_ref().take(count).collect());
+                } else if let Some(cards) = &cards {
                     let mut samples = Vec::new();
                     for id in group.samples.into_iter().take_while(|&id| id != 0) {
                         samples.push(

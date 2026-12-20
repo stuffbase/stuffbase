@@ -55,6 +55,12 @@ cargo run --locked -p stuffbase --features http --example workshop
 
 ## 只读协议
 
+业务库始终只读。需要「已保存的查询」时，宿主可选择单独的私有路径，用 `let saved = stuffbase::SavedQueries::open(path)?;` 和 `db.read_api().with_saved(&saved)` 挂载 `/api/saved`。同一保存库的使用者可以互相查看、重命名和移除保存项，必须按数据集和授权范围隔离。保存的是查询条件、字段顺序和布局，不是数据快照。参见[协议、示例和权限边界](docs/saved.md)。
+
+`Link` 自动生成反向引用，不改表、不加反向业务字段。例如 `Asset.owner` 指向 `Technician`，从后者选择 `<Asset.owner[Tool]` 就只看工具；`.count` 可排序，`>Asset.location.room` 可继续筛选与分组。`GET /api/model` 中字段的 `reverse` 表明声明字段、声明类和来源类型。
+
+`POST /api/get` 仍接受原来的 ID 数组。也可以传 `{"id":"5","select":{"name":"Technician.name","tools":{"field":"<Asset.owner[Tool]","limit":5,"select":{"code":"Asset.serial"}}}}` 只取一个对象的指定字段。`POST /api/query` 接受同一份 `select`，先筛选根对象，再分别对每个父对象的关联集合筛选、排序、分页。省略 `select` 仍返回完整对象。展开有深度、数量和体积限制，详见[查询协议与示例](docs/relations.md)。
+
 打开 `http` 特性即可将已认证的请求直接交给 `db.read_api().respond(req)`。宿主无需枚举路由或重写数据。HTTP 适配器按请求 1 MiB、响应 16 MiB 限制传输量，不限制执行中的内存。仅给可完整读取此库的用户开放。
 
 宿主将方法、路径和 JSON 字节传给 `Database::request`，返回 JSON 值。宿主负责鉴权、同源策略、请求与响应限制、错误脱敏。独立界面只依赖以下三个入口：

@@ -1,18 +1,20 @@
 //! Loopback-only demonstration host. Never opens any user-supplied database.
 #[path = "workshop/schema.rs"]
 mod workshop;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use stuffbase::Database;
-use tiny_http::{Header, Response, Server};
+use stuffbase::{Database, SavedQueries};
+use tiny_http::{Response, Server};
 
 // Serve only the explorer's runtime files. No directory listing, arbitrary
 // path concatenation, filesystem writes or external network requests.
 fn asset(root: &Path, path: &str) -> Option<(&'static str, String)> {
     let name = match path {
         "/" | "/index.html" => "index.html",
-        "/explorer.js" | "/navigation.js" | "/browse.js" | "/render.js" | "/state.js"
-        | "/cards.js" | "/buckets.js" | "/shell.js" | "/format.js" | "/start.js" | "/style.css"
-        | "/library.css" | "/cards.css" | "/buckets.css" => &path[1..],
+        "/select.js" | "/select.css" | "/saved.js" | "/saved.css" | "/table.js" | "/table.css"
+        | "/fields.js" | "/relations.js" | "/explorer.js" | "/navigation.js" | "/browse.js"
+        | "/render.js" | "/state.js" | "/cards.js" | "/buckets.js" | "/shell.js" | "/format.js"
+        | "/start.js" | "/style.css" | "/library.css" | "/cards.css" | "/buckets.css" => &path[1..],
         _ => return None,
     };
     let mime = if name.ends_with(".js") {
@@ -44,13 +46,25 @@ fn main() -> anyhow::Result<()> {
     workshop::seed(&mut db)?;
     let server = Server::http("127.0.0.1:0").map_err(anyhow::Error::from_boxed)?;
     let host = server.server_addr().to_string();
+    // Only this demo opts in automatically, with temporary state by default.
+    // A real host must choose a separate private file per authorization scope.
+    let temp = tempfile::tempdir()?;
+    let saved = SavedQueries::open(
+        std::env::var_os("STUFFBASE_DEMO_SAVED")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temp.path().join("queries.sqlite")),
+    )?;
+    let api = db.read_api().with_saved(&saved);
     println!("http://{host}");
-    let api = db.read_api();
     for req in server.incoming_requests() {
         if !req
             .headers()
             .iter()
             .any(|h| h.field.equiv("Host") && h.value.as_str() == host)
+            || req
+                .headers()
+                .iter()
+                .any(|h| h.field.equiv("Origin") && h.value.as_str() != format!("http://{host}"))
         {
             let _ = req.respond(Response::empty(403));
             continue;
@@ -61,9 +75,12 @@ fn main() -> anyhow::Result<()> {
         }
         if req.method().as_str() == "GET" {
             if let Some((mime, content)) = asset(&root, req.url()) {
-                let _ = req.respond(Response::from_string(content)
-                    .with_header(Header::from_bytes("Content-Type",format!("{mime}; charset=utf-8")).unwrap())
-                    .with_header(Header::from_bytes("Content-Security-Policy","default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'").unwrap()));
+                // A browser can open more parallel module requests than the
+                // demo's initial worker pool. Release idle connections instead
+                // of leaving a queued asset waiting behind a keep-alive read.
+                let mut out = req.into_writer();
+                let _ = write!(out,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {mime}; charset=utf-8\r\nContent-Length: {}\r\nContent-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n\r\n{content}",content.len());
+                let _ = out.flush();
                 continue;
             }
         }

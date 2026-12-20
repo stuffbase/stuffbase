@@ -89,6 +89,27 @@ fn http_mount_rejects_invalid_requests_without_leaking_data() -> Result<()> {
         json!([db.get(2)?, db.get(1)?])
     );
     assert_eq!(send("POST", "/api/get", "[]", 200)?, json!([]));
+    let selected = send(
+        "POST",
+        "/api/get",
+        r#"{"id":"5","select":{"n":"<Asset.owner[Tool].count","tools":{"field":"<Asset.owner[Tool]","limit":1,"select":{"sn":"Asset.serial"}}}}"#,
+        200,
+    )?;
+    assert_eq!(selected["data"]["n"], 2);
+    assert_eq!(
+        selected["data"]["tools"]["items"][0]["data"],
+        json!({"sn":"T-01"})
+    );
+    assert_eq!(selected["data"]["tools"]["more"], true);
+    assert_eq!(
+        send(
+            "POST",
+            "/api/get",
+            r#"{"id":5,"select":{"secret":"Unknown.field"}}"#,
+            422
+        )?,
+        json!({"error":"invalid request"})
+    );
     send("GET", "/api/query", "", 405)?;
     send("POST", "/api/insert", "{}", 404)?;
     send("POST", "/api/get", &" ".repeat(1_048_577), 413)?;

@@ -4,7 +4,12 @@ From the repository root, run `cargo run --locked --features http --example work
 
 1. Open the printed URL. **Asset** shows two tools and one cabinet. The parent is abstract; the three concrete records are not copies.
 2. Select **Tool**. Open **T-02** (Tool #2), expand `inspections` and follow `partner` to Tool #1. The same `Location` structure appears in the tool and inside each inspection.
-3. Return to the list, click **分组** (+), and choose `location.room`. Switch to the grid to see one cover per room. Select a room, then use the breadcrumb to return.
+3. Return to the list, click **分组** (+), and choose `location.room`. Switch to the grid to see one cover per room. Select a room, then use browser Back to return.
+4. Select **Technician** → **Technician #5**. Under **反向引用**, expand **Asset · owner**. Alex owns three assets. Select **Tool** to see just two, choose `location.room` as the preview, then sort by `serial` descending. **查看全部** opens those two tools as an ordinary filtered list. Technician #6 has none.
+
+5. In the tool list open **字段**, select `serial`, expand `owner`, check `name` and apply. Try table view, then click the star by the title. Change type and reopen the named query from the sidebar. Its address contains the selection, not a local favorite ID.
+
+See [typed backlinks and projections](../../docs/relations.md) and [saved queries](../../docs/saved.md) for the corresponding JSON requests. The demonstration uses a temporary query store unless `STUFFBASE_DEMO_SAVED` points to a private persistent file outside the static directory. Do not reuse production files for this sample.
 
 ## Try a query without the browser
 

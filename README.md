@@ -49,6 +49,28 @@ Open the printed loopback URL. No Node.js, frontend build, account, or external 
 
 The interesting part is [the entire schema](examples/workshop/schema.rs). `Tool` and `Cabinet` inherit `Asset`. An asset's location and an inspection station share the **same** `Location` value type. A loan can refer to either kind of asset. The explorer reads the schema over HTTP; it contains no workshop-specific code.
 
+## Follow a link either way
+
+`Asset.owner` points to a `Technician`. Starting at a technician, request their name, count just their tools (not cabinets), and expand a page of tools. No reverse field is stored or declared on `Technician`.
+
+```json
+{
+  "class": "Technician",
+  "select": {
+    "name": "Technician.name",
+    "toolCount": "<Asset.owner[Tool].count",
+    "tools": {
+      "field": "<Asset.owner[Tool]",
+      "sort": [{"field": "Asset.serial", "dir": "desc"}],
+      "limit": 1,
+      "select": {"serial": "Asset.serial", "room": "Asset.location.room"}
+    }
+  }
+}
+```
+
+Send this to `POST /api/query` or deserialize it as a Rust `Query`. Every technician gets their **own** page. For a single ID, use the same selection with `get_selected` or `POST /api/get`. See [paths, projections, limits and worked examples](docs/relations.md). This is a structured query protocol, not a GraphQL or EdgeQL endpoint. No storage change is required.
+
 ## Use the library
 
 ```toml
@@ -70,6 +92,8 @@ serde = { version = "1", features = ["derive"] }
 - Declare `unique("Batch.entries[].code", "Batch.entries[].region");` after the schema name inside `fields!`. A unique key on members spans every owner, including subtypes. Paths in one key must address the same physical relation. SQLite's usual NULL semantics apply.
 - Read uncommitted writes with `writer.query(...)`. `writer.insert_at(...)` preserves explicit IDs in controlled imports, including forward references checked at commit. `db.snapshot(path)` makes a consistent, non-overwriting copy. `db.verify()` checks the SQLite structure and foreign keys.
 - The application supplies the compiled schema on every open. Format 2 saves a 32-byte compatibility fingerprint, **not the schema descriptor**. It does not open or rewrite format 1 files. Keep the previous version to export old data before importing it into a new database.
+
+To persist named queries without granting writes to the object database, opt into [saved queries](docs/saved.md). The plain `read_api()` mount does not expose that route.
 
 Enable the optional `http` feature to mount the whole read API. A host that owns a `tiny_http` listener and has already authenticated its requests can dispatch them as follows:
 

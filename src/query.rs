@@ -13,6 +13,8 @@ mod library;
 mod ordering;
 mod paths;
 mod predicate;
+mod projection;
+mod reverse;
 #[cfg(test)]
 mod tests;
 
@@ -114,6 +116,23 @@ fn clauses<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T
 #[serde(transparent)]
 pub struct Query(Named<QueryFields>);
 
+/// A field selection shared by `get_selected` and record queries. Names and
+/// paths are validated against the actual schema when the selection runs.
+pub use projection::Selection as Select;
+
+impl Select {
+    pub(crate) fn one(&self, adapter: &dyn Adapter, tx: &Connection, id: i64) -> Result<Value> {
+        ensure!(id > 0, "invalid ID");
+        let class: String = tx
+            .prepare_cached("SELECT kind FROM entities WHERE id=?")?
+            .query_row([id], |r| r.get(0))
+            .context("record not found")?;
+        projection::project(adapter, tx, &class, self, &[id])?
+            .pop()
+            .context("record not found")
+    }
+}
+
 impl std::ops::Deref for Query {
     type Target = QueryFields;
     fn deref(&self) -> &QueryFields {
@@ -125,6 +144,8 @@ impl std::ops::Deref for Query {
 #[serde(deny_unknown_fields)]
 pub struct QueryFields {
     class: String,
+    #[serde(default, deserialize_with = "projection::decode")]
+    select: Option<projection::Selection>,
     #[serde(default, deserialize_with = "argument")]
     search: Option<String>,
     #[serde(default, deserialize_with = "library::ids")]
@@ -360,9 +381,20 @@ struct LeafFilter {
 }
 
 #[derive(Serialize, Clone)]
+struct Reverse {
+    field: String,
+    declared: &'static str,
+    source: &'static str,
+    #[serde(skip)]
+    batch_relation: String,
+}
+
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Field {
     key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reverse: Option<Reverse>,
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     named: Option<&'static str>,
@@ -430,6 +462,7 @@ pub fn add_field(
     let orderable = continuous || matches!(kind, "Text" | "Token");
     out.push(Field {
         key,
+        reverse: None,
         kind,
         named: match shape {
             Shape::Named(name, _) => Some(name),
@@ -481,6 +514,7 @@ pub fn fields(adapter: &dyn Adapter, def: &Definition) -> Vec<Field> {
     let mut out = Vec::new();
     declared(adapter, def, &mut out);
     adapter.extra_fields(def, &mut out);
+    reverse::append(adapter, def, &mut out);
     paths::collections(&mut out);
     out
 }
@@ -504,7 +538,13 @@ pub fn class_model(adapter: &dyn Adapter) -> Value {
     }) {
         limits["memberDepth"] = json!(MAX_MEMBER_DEPTH);
     }
-    json!({"definitions":schema.descriptor()["definitions"],"classes": classes, "limits":limits,"sizeKey":SIZE_KEY,"browse":library::model()})
+    let selection = json!({
+        "depth": MAX_DEPTH, "nodes": projection::MAX_NODES, "rows": projection::MAX_ROWS,
+        "bytes": projection::MAX_BYTES, "aliasBytes": projection::MAX_ALIAS,
+        "defaultLimit":default_limit(), "maxLimit":100
+    });
+    json!({"definitions":schema.descriptor()["definitions"],"classes": classes, "limits":limits,
+        "select":selection,"sizeKey":SIZE_KEY,"browse":library::model()})
 }
 
 impl Field {
@@ -654,16 +694,24 @@ pub fn execute(adapter: &dyn Adapter, db: &Connection, query: Query) -> Result<V
     Ok(result)
 }
 
-pub(crate) fn in_transaction(
-    adapter: &dyn Adapter,
-    tx: &Connection,
-    query: Query,
-) -> Result<Value> {
+struct Prepared {
+    fields: Vec<Field>,
+    filter_count: usize,
+    from: String,
+    args: Vec<Sql>,
+}
+
+fn prepare(adapter: &dyn Adapter, query: &Query) -> Result<Prepared> {
     ensure!(
         (1..=100).contains(&query.limit) && query.offset <= i64::MAX as usize,
         "invalid page"
     );
     ensure!(query.filters.len() <= MAX_FILTERS, "too many filters");
+    ensure!(
+        query.select.is_none()
+            || (query.choices.is_none() && query.group.is_none() && query.cards != Some(true)),
+        "select cannot be combined with cards, choices or legacy group"
+    );
     ensure!(
         query.group.is_none()
             || (query.groups.is_none()
@@ -675,7 +723,7 @@ pub(crate) fn in_transaction(
         "conflicting group modes"
     );
     let (table, direct) = library::root(adapter, &query.class)?;
-    let (fields, filter_count) = paths::requested(adapter, direct, &query)?;
+    let (fields, filter_count) = paths::requested(adapter, direct, query)?;
     let field = |key: &str| {
         fields
             .iter()
@@ -706,6 +754,59 @@ pub(crate) fn in_transaction(
         ensure!(allowed, "invalid sort");
     }
     let (from, args) = query.scope(adapter, &table, &fields)?;
+    Ok(Prepared {
+        fields,
+        filter_count,
+        from,
+        args,
+    })
+}
+
+pub(crate) fn validate_saved(adapter: &dyn Adapter, tx: &Connection, bytes: &[u8]) -> Result<()> {
+    // Only the replayable browser state may be saved. In particular this is
+    // not a vehicle for persisting arbitrary HTTP requests or response data.
+    let object: BTreeMap<String, de::IgnoredAny> = serde_json::from_slice(bytes)?;
+    ensure!(
+        object.keys().all(|k| matches!(
+            k.as_str(),
+            "class" | "search" | "filters" | "groups" | "sort" | "offset" | "select"
+        )),
+        "unsupported saved field"
+    );
+    // Reparse the original input, not the Value: serde deny_unknown_fields
+    // and duplicate field errors at every level must remain observable.
+    let query: Query = serde_json::from_slice(bytes)?;
+    ensure!(
+        query.offset.is_multiple_of(default_limit())
+            && query.offset as u64 <= 9_007_199_254_740_991u64 - default_limit() as u64,
+        "invalid saved page"
+    );
+    prepare(adapter, &query)?;
+    if let Some(select) = &query.select {
+        select.check_browser()?;
+        projection::project(adapter, tx, &query.class, select, &[])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn in_transaction(
+    adapter: &dyn Adapter,
+    tx: &Connection,
+    query: Query,
+) -> Result<Value> {
+    let Prepared {
+        fields,
+        filter_count,
+        from,
+        args,
+    } = prepare(adapter, &query)?;
+    let keys = query.groups.as_deref().unwrap_or_default();
+    let field = |key: &str| {
+        fields
+            .iter()
+            .find(|f| f.key == key)
+            .context("invalid field for class")
+    };
     let group = query.group.as_deref().map(field).transpose()?;
     if let Some(g) = group {
         ensure!(g.via.is_empty() && g.groupable, "field is not groupable");
@@ -769,6 +870,7 @@ pub(crate) fn in_transaction(
     let mut ids = BTreeSet::new();
     let mut items = vec![];
     let mut roots = BTreeSet::new();
+    let mut page_ids = Vec::with_capacity(query.limit);
     let order = ordering::record_order(tx, &fields, &query)?;
     let extra = if count_in_page {
         ",count(*) OVER ()"
@@ -791,10 +893,19 @@ pub(crate) fn in_transaction(
         if let Some(n) = n {
             total = usize::try_from(n)?;
         }
-        if query.cards == Some(true) {
-            roots.insert(id);
+        page_ids.push(id);
+    }
+    // Release the root statement before registering nested sort keys. A
+    // projection never loads a full root just to discard most of its data.
+    if let Some(selection) = &query.select {
+        items = projection::project(adapter, tx, &query.class, selection, &page_ids)?;
+    } else {
+        for id in page_ids {
+            if query.cards == Some(true) {
+                roots.insert(id);
+            }
+            items.push(adapter.load(tx, id, &mut ids)?);
         }
-        items.push(adapter.load(tx, id, &mut ids)?);
     }
     if count_in_page && items.is_empty() && query.offset != 0 {
         // An offset beyond the last row has no window value to read.

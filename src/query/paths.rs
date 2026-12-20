@@ -212,7 +212,7 @@ impl Field {
     }
 }
 
-fn resolve(adapter: &dyn Adapter, root: &[Field], path: &str) -> Result<Field> {
+pub(super) fn resolve(adapter: &dyn Adapter, root: &[Field], path: &str) -> Result<Field> {
     ensure!(path.len() <= 512, "invalid field for class");
     let mut segments = path.split('>');
     let base = segments.next().unwrap();
