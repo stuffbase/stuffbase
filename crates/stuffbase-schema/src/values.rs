@@ -7,6 +7,15 @@ mod wire;
 pub type Text = String;
 pub type UInt = u64;
 
+/// Arbitrary bytes, including the empty sequence. The wire format is lowercase hex.
+/// ```
+/// use stuffbase_schema::{Blob, Describe, Leaf};
+/// let blob = Blob(vec![0, 255]);
+/// blob.visit("payload", &mut |_, leaf| assert_eq!(leaf, Leaf::Bytes(&[0, 255])));
+/// ```
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Blob(pub Vec<u8>);
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -49,7 +58,7 @@ pub enum Leaf<'a> {
     DateTime(&'a str),
     /// A logical scalar name and its borrowed representation.
     Named(&'static str, &'a Leaf<'a>),
-    /// Binary representation for custom scalar codecs.
+    /// Borrowed bytes of a Blob or custom scalar.
     Bytes(&'a [u8]),
     Link(&'static str, u128),
     LocalLink(&'static str, &'a str),
@@ -62,17 +71,18 @@ macro_rules! atoms {
             const SHAPE: Shape = Shape::Atom(stringify!($name));
             fn visit(&self, path: &str, emit: &mut impl FnMut(&str, Leaf<'_>)) {
                 let $v = self;
-                emit(path, Leaf::$name($expr));
+                emit(path, $expr);
             }
         })*
     };
 }
 atoms! {
-    bool, Bool, v => *v;
-    UInt, UInt, v => *v;
-    Text, Text, v => v;
-    Token, Token, v => v.as_str();
-    DateTime, DateTime, v => &v.0;
+    bool, Bool, v => Leaf::Bool(*v);
+    UInt, UInt, v => Leaf::UInt(*v);
+    Text, Text, v => Leaf::Text(v);
+    Token, Token, v => Leaf::Token(v.as_str());
+    DateTime, DateTime, v => Leaf::DateTime(&v.0);
+    Blob, Blob, v => Leaf::Bytes(&v.0);
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

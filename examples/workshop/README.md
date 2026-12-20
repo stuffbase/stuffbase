@@ -1,6 +1,6 @@
 # Workshop · one schema, two ways to explore it
 
-From the repository root, run `cargo run --locked --example workshop`. For the browser, place [stuffbase-web](https://github.com/stuffbase/stuffbase-web) next to this repository, or pass an explicit directory: `cargo run --locked --example workshop -- /path/to/stuffbase-web/public`.
+From the repository root, run `cargo run --locked --features http --example workshop`. For the browser, place [stuffbase-web](https://github.com/stuffbase/stuffbase-web) next to this repository, or pass an explicit directory: `cargo run --locked --features http --example workshop -- /path/to/stuffbase-web/public`.
 
 1. Open the printed URL. **Asset** shows two tools and one cabinet. The parent is abstract; the three concrete records are not copies.
 2. Select **Tool**. Open **T-02** (Tool #2), expand `inspections` and follow `partner` to Tool #1. The same `Location` structure appears in the tool and inside each inspection.

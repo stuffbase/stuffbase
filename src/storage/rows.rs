@@ -310,6 +310,7 @@ fn encode(a: &dyn Adapter, shape: Shape, value: &Value) -> Result<Sql> {
         }
         (_, Some("UInt")) => Sql::Integer(value.as_u64().context("expected UInt")?.try_into()?),
         (_, Some("Bool")) => Sql::Integer(value.as_bool().context("expected Bool")?.into()),
+        (_, Some("Blob")) => Sql::Blob(hex::decode(crate::validate::blob_hex(value)?)?),
         (_, Some("Text" | "Token" | "DateTime")) => {
             Sql::Text(value.as_str().context("expected text")?.into())
         }
@@ -324,6 +325,7 @@ fn decode(a: &dyn Adapter, shape: Shape, value: Sql) -> Result<Value> {
         (Shape::Link(_), _, Sql::Integer(id)) if id > 0 => Value::String(id.to_string()),
         (_, Some("UInt"), Sql::Integer(n)) if n >= 0 => Value::from(n),
         (_, Some("Bool"), Sql::Integer(n @ 0..=1)) => Value::Bool(n == 1),
+        (_, Some("Blob"), Sql::Blob(bytes)) => Value::String(hex::encode(bytes)),
         (_, Some("Text" | "Token" | "DateTime"), Sql::Text(s)) => Value::String(s),
         _ => bail!("invalid stored {shape}"),
     })

@@ -67,6 +67,49 @@ fn descriptor_is_structured_ordered_and_does_not_follow_links() {
 }
 
 #[test]
+fn unique_keys_reference_scalar_leaves_in_one_declared_relation() {
+    fields! {
+        pub static KEYS;
+        unique("Record.credits[][].code");
+        unique("Record.tags[]");
+        unique("Record.author", "Record.details.code");
+        unique("Root.name");
+        Root: Abstract { name: Text }
+        Detail: Value { code: Badge }
+        Record: Entity {
+            root: Parent<Root>, author: Option<Link<Record>>, details: Detail,
+            credits: Option<List<Set<Detail>>>, tags: Set<Text>
+        }
+    }
+    KEYS.check().unwrap();
+    #[cfg(feature = "serde")]
+    assert_eq!(KEYS.descriptor()["unique"], serde_json::json!(KEYS.unique));
+
+    let invalid: &[&'static [&'static [&'static str]]] = &[
+        &[&[]],
+        &[&["Record.author", "Record.author"]],
+        &[&["Record.author", "Root.name"]],
+        &[&["Record.author", "Record.tags[]"]],
+        &[&["Record.credits[][].code", "Record.tags[]"]],
+        &[&["Record.root.name"]],
+        &[&["Detail.code"]],
+        &[&["Record.author.details.code"]],
+        &[&["Record.details"]],
+        &[&["Record.credits[].code"]],
+        &[&["Record.tags"]],
+        &[&["Record.unknown"]],
+        &[&["Root.name); DROP TABLE entities; --"]],
+    ];
+    for &unique in invalid {
+        let schema = Schema {
+            definitions: KEYS.definitions,
+            unique,
+        };
+        assert!(schema.check().is_err(), "accepted {unique:?}");
+    }
+}
+
+#[test]
 fn invalid_shapes_fail_before_interpretation() {
     fields! {pub static CYCLE; Bad: Value { next: List<Bad> } }
     fields! {pub static TWO; Root: Abstract { title: Text } Both: Entity {a: Parent<Root>,b: Parent<Root>} }
@@ -79,6 +122,7 @@ fn invalid_shapes_fail_before_interpretation() {
 #[test]
 fn parent_chains_must_be_acyclic_even_without_an_entity_root() {
     static CYCLE: Schema = Schema {
+        unique: &[],
         definitions: &[
             Definition {
                 name: "First",
@@ -107,7 +151,7 @@ fn handwritten_schemas_are_checked_too() {
     static LOOP: Shape = List(&LOOP);
     macro_rules! invalid {
         ($name:literal, $($field:literal => $shape:expr),*) => {{
-            static SCHEMA: Schema = Schema { definitions: &[
+            static SCHEMA: Schema = Schema { unique: &[], definitions: &[
                 Definition { name: "Inner", kind: Kind::Value, fields: &[] },
                 Definition { name: "Root", kind: Kind::Abstract, fields: &[] },
                 Definition { name: $name, kind: Kind::Entity, fields: &[$(Field { name: $field, shape: $shape }),*] },

@@ -415,7 +415,7 @@ pub fn add_field(
     };
     let mut ops = match kind {
         "Text" => vec!["contains"],
-        "Token" | "Link" | "Bool" => vec!["eq"],
+        "Token" | "Link" | "Bool" | "Blob" => vec!["eq"],
         "DateTime" => vec!["eq", "prefix", "gte", "lte", "range"],
         "UInt" => vec!["eq", "gte", "lte", "range"],
         // An application can expose display-only metadata without granting
@@ -538,6 +538,10 @@ impl Field {
                 "false" => 0,
                 _ => bail!("expected boolean"),
             }),
+            "Blob" => {
+                let value = Value::String(text.to_owned());
+                Sql::Blob(hex::decode(crate::validate::blob_hex(&value)?)?)
+            }
             "Token" => {
                 ensure!(!text.is_empty() && text.trim() == text, "invalid Token");
                 Sql::Text(text.into())
@@ -644,6 +648,17 @@ fn labels(
 }
 
 pub fn execute(adapter: &dyn Adapter, db: &Connection, query: Query) -> Result<Value> {
+    let tx = db.unchecked_transaction()?;
+    let result = in_transaction(adapter, &tx, query)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn in_transaction(
+    adapter: &dyn Adapter,
+    tx: &Connection,
+    query: Query,
+) -> Result<Value> {
     ensure!(
         (1..=100).contains(&query.limit) && query.offset <= i64::MAX as usize,
         "invalid page"
@@ -695,16 +710,13 @@ pub fn execute(adapter: &dyn Adapter, db: &Connection, query: Query) -> Result<V
     if let Some(g) = group {
         ensure!(g.via.is_empty() && g.groupable, "field is not groupable");
     }
-    let tx = db.unchecked_transaction()?;
     if let Some(req) = &query.choices {
         let f = field(&req.field)?;
         ensure!(
             keys.is_empty() && query.sort.is_empty() && query.cards.is_none() && f.choices,
             "invalid choice request"
         );
-        let result = choices::page(adapter, &tx, f, &from, &args, req, &fields, &query)?;
-        tx.commit()?;
-        return Ok(result);
+        return choices::page(adapter, tx, f, &from, &args, req, &fields, &query);
     }
     let count = || -> Result<usize> {
         Ok(usize::try_from(tx.query_row(
@@ -730,7 +742,7 @@ pub fn execute(adapter: &dyn Adapter, db: &Connection, query: Query) -> Result<V
     if !keys.is_empty() {
         if let Some(page) = query.compound(
             adapter,
-            &tx,
+            tx,
             keys,
             &fields,
             &from,
@@ -738,7 +750,6 @@ pub fn execute(adapter: &dyn Adapter, db: &Connection, query: Query) -> Result<V
             total,
             filter_count,
         )? {
-            tx.commit()?;
             return Ok(page);
         }
     }
@@ -750,8 +761,7 @@ pub fn execute(adapter: &dyn Adapter, db: &Connection, query: Query) -> Result<V
                 .iter()
                 .any(|f| matches!(f,Filter::Leaf(k) if k.field == g.key && matches!(k.op.as_str(), "eq" | "missing")));
         if total > 1 && !exact && filter_count < MAX_FILTERS {
-            if let Some(page) = query.groups(adapter, &tx, g, &from, &args, total)? {
-                tx.commit()?;
+            if let Some(page) = query.groups(adapter, tx, g, &from, &args, total)? {
                 return Ok(page);
             }
         }
@@ -759,7 +769,7 @@ pub fn execute(adapter: &dyn Adapter, db: &Connection, query: Query) -> Result<V
     let mut ids = BTreeSet::new();
     let mut items = vec![];
     let mut roots = BTreeSet::new();
-    let order = ordering::record_order(&tx, &fields, &query)?;
+    let order = ordering::record_order(tx, &fields, &query)?;
     let extra = if count_in_page {
         ",count(*) OVER ()"
     } else {
@@ -784,18 +794,18 @@ pub fn execute(adapter: &dyn Adapter, db: &Connection, query: Query) -> Result<V
         if query.cards == Some(true) {
             roots.insert(id);
         }
-        items.push(adapter.load(&tx, id, &mut ids)?);
+        items.push(adapter.load(tx, id, &mut ids)?);
     }
     if count_in_page && items.is_empty() && query.offset != 0 {
         // An offset beyond the last row has no window value to read.
         total = count()?;
     }
-    let labels = labels(adapter, &tx, ids)?;
+    let labels = labels(adapter, tx, ids)?;
     let mut page = json!({"total": total, "items": items, "groups": [], "grouped": false,
             "more": total.saturating_sub(query.offset) > items.len(), "labels": labels});
     if query.cards == Some(true) {
-        page["cards"] = json!(adapter.cards(&tx, &roots)?);
+        page["cards"] = json!(adapter.cards(tx, &roots)?);
     }
-    tx.commit()?;
+
     Ok(page)
 }

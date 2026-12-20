@@ -42,7 +42,7 @@ From the same checkout:
 
 ```sh
 git clone https://github.com/stuffbase/stuffbase-web.git ../stuffbase-web
-cargo run --locked --example workshop
+cargo run --locked --features http --example workshop
 ```
 
 Open the printed loopback URL. No Node.js, frontend build, account, or external storage required. The [workshop](examples/workshop/README.md) uses an in-memory database and synthetic data. Stop with Ctrl+C. Without the sibling checkout, the example serves just the read API.
@@ -64,13 +64,32 @@ serde = { version = "1", features = ["derive"] }
 
 **Early-stage software.** The schema is compiled into the application. A mismatched database is rejected, not automatically migrated. `UInt` goes up to `i64::MAX`. Inline structures must be finite; cycles use links. The default explorer currently has Chinese controls. This is an embedded library, not a hosted service.
 
+## What's new in 0.2
+
+- `Blob` stores arbitrary bytes in a SQLite BLOB. JSON uses even-length lowercase hex, including `""` for zero bytes. This is just a scalar, not a file manager.
+- Declare `unique("Batch.entries[].code", "Batch.entries[].region");` after the schema name inside `fields!`. A unique key on members spans every owner, including subtypes. Paths in one key must address the same physical relation. SQLite's usual NULL semantics apply.
+- Read uncommitted writes with `writer.query(...)`. `writer.insert_at(...)` preserves explicit IDs in controlled imports, including forward references checked at commit. `db.snapshot(path)` makes a consistent, non-overwriting copy. `db.verify()` checks the SQLite structure and foreign keys.
+- The application supplies the compiled schema on every open. Format 2 saves a 32-byte compatibility fingerprint, **not the schema descriptor**. It does not open or rewrite format 1 files. Keep the previous version to export old data before importing it into a new database.
+
+Enable the optional `http` feature to mount the whole read API. A host that owns a `tiny_http` listener and has already authenticated its requests can dispatch them as follows:
+
+```rust,ignore
+let db = Database::open_readonly(path, &THINGS)?;
+let api = db.read_api(); // defaults to /api/
+for request in server.incoming_requests() {
+    api.respond(request)?;
+}
+```
+
+No domain converters or route list are needed. The HTTP adapter caps requests at 1 MiB and encoded responses at 16 MiB. These are not execution-memory limits. Use the read API only for people authorized to read the entire database. For other transports, use `read_api().request(method, path, bytes)` and supply your own limits and error handling.
+
 ## Development
 
 ```sh
-cargo test --locked --workspace
+cargo test --locked --workspace --all-features
 cargo test --locked -p stuffbase-schema --no-default-features
 cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 ```
 
 [MIT](LICENSE)

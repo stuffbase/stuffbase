@@ -10,6 +10,7 @@ mod ddl;
 mod rows;
 #[cfg(test)]
 mod tests;
+mod unique;
 
 pub use ddl::{ddl, ddl_with, DEFER};
 pub use rows::{read, read_with, write, write_with};

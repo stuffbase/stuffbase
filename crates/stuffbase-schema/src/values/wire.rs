@@ -1,5 +1,53 @@
-use super::{Address, Link, PhantomData, Set, Token};
+use super::{Address, Blob, Link, PhantomData, Set, Token};
 use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+
+impl Serialize for Blob {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut text = String::with_capacity(self.0.len() * 2);
+        for &byte in &self.0 {
+            text.push(HEX[(byte >> 4) as usize] as char);
+            text.push(HEX[(byte & 15) as usize] as char);
+        }
+        s.serialize_str(&text)
+    }
+}
+
+struct BlobVisitor;
+impl serde::de::Visitor<'_> for BlobVisitor {
+    type Value = Blob;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an even-length lowercase hex string")
+    }
+    fn visit_str<E: Error>(self, text: &str) -> Result<Blob, E> {
+        fn digit<E: Error>(b: u8) -> Result<u8, E> {
+            match b {
+                b'0'..=b'9' => Ok(b - b'0'),
+                b'a'..=b'f' => Ok(b - b'a' + 10),
+                _ => Err(E::custom("expected lowercase hex")),
+            }
+        }
+        let (pairs, tail) = text.as_bytes().as_chunks::<2>();
+        if !tail.is_empty() {
+            return Err(E::custom("odd-length hex string"));
+        }
+        let mut bytes = Vec::with_capacity(pairs.len());
+        for &[hi, lo] in pairs {
+            bytes.push(digit::<E>(hi)? << 4 | digit::<E>(lo)?);
+        }
+        Ok(Blob(bytes))
+    }
+}
+
+impl<'de> Deserialize<'de> for Blob {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        if d.is_human_readable() {
+            d.deserialize_any(BlobVisitor)
+        } else {
+            d.deserialize_str(BlobVisitor)
+        }
+    }
+}
 
 impl TryFrom<String> for Token {
     type Error = &'static str;

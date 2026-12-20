@@ -1,10 +1,7 @@
 //! Loopback-only demonstration host. Never opens any user-supplied database.
 #[path = "workshop/schema.rs"]
 mod workshop;
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use stuffbase::Database;
 use tiny_http::{Header, Response, Server};
 
@@ -48,7 +45,8 @@ fn main() -> anyhow::Result<()> {
     let server = Server::http("127.0.0.1:0").map_err(anyhow::Error::from_boxed)?;
     let host = server.server_addr().to_string();
     println!("http://{host}");
-    for mut req in server.incoming_requests() {
+    let api = db.read_api();
+    for req in server.incoming_requests() {
         if !req
             .headers()
             .iter()
@@ -57,38 +55,19 @@ fn main() -> anyhow::Result<()> {
             let _ = req.respond(Response::empty(403));
             continue;
         }
-        if req.method().as_str() == "GET" && req.url() != "/api/model" {
+        if req.url().starts_with("/api/") {
+            let _ = api.respond(req);
+            continue;
+        }
+        if req.method().as_str() == "GET" {
             if let Some((mime, content)) = asset(&root, req.url()) {
                 let _ = req.respond(Response::from_string(content)
                     .with_header(Header::from_bytes("Content-Type",format!("{mime}; charset=utf-8")).unwrap())
                     .with_header(Header::from_bytes("Content-Security-Policy","default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'").unwrap()));
-            } else {
-                let _ = req.respond(Response::empty(404));
+                continue;
             }
-            continue;
         }
-        if !matches!(
-            (req.method().as_str(), req.url()),
-            ("GET", "/api/model") | ("POST", "/api/query" | "/api/get")
-        ) {
-            let _ = req.respond(Response::empty(404));
-            continue;
-        }
-        let mut input = Vec::new();
-        req.as_reader().take(1_048_577).read_to_end(&mut input)?;
-        let (code, output) = if input.len() > 1_048_576 {
-            (413, r#"{"error":"request too large"}"#.to_owned())
-        } else {
-            match db.request(req.method().as_str(), req.url(), &input) {
-                Ok(value) => (200, value.to_string()),
-                Err(_) => (422, r#"{"error":"invalid request"}"#.to_owned()),
-            }
-        };
-        let response = Response::from_string(output)
-            .with_status_code(code)
-            .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
-            .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
-        let _ = req.respond(response);
+        let _ = req.respond(Response::empty(404));
     }
     Ok(())
 }

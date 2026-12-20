@@ -27,6 +27,7 @@ pub fn ddl_with(schema: &Schema, a: &dyn Adapter) -> Result<String> {
             references(&node, &plan.table, "id", &mut edges);
         }
     }
+    super::unique::emit(schema, a, &mut out)?;
     if edges.is_empty() {
         edges.push("SELECT id, id FROM entities WHERE 0".into());
     }
@@ -106,6 +107,7 @@ fn columns(
                 (_, _, Some("UInt")) => format!("INTEGER{suffix} CHECK ({column} >= 0)"),
                 (_, _, Some("Bool")) => format!("INTEGER{suffix} CHECK ({column} IN (0,1))"),
                 (_, _, Some("Text" | "DateTime")) => format!("TEXT{suffix}"),
+                (_, _, Some("Blob")) => format!("BLOB{suffix}"),
                 _ => bail!("unsupported SQLite scalar: {shape}"),
             };
             cols.push(format!("{column} {spec}"));

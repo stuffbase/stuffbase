@@ -11,6 +11,16 @@ pub(crate) fn decimal(s: &str) -> Result<i64> {
     Ok(n)
 }
 
+pub(crate) fn blob_hex(value: &Value) -> Result<&str> {
+    let text = value.as_str().context("expected Blob string")?;
+    ensure!(
+        text.len().is_multiple_of(2)
+            && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "expected even-length lowercase hex for Blob"
+    );
+    Ok(text)
+}
+
 pub(crate) fn entity(schema: &Schema, name: &str, data: &Value) -> Result<Value> {
     ensure!(
         schema.get(name).is_some_and(|d| d.kind == Kind::Entity),
@@ -50,6 +60,9 @@ fn normalize(schema: &Schema, shape: Shape, value: &Value) -> Result<Value> {
         }
         Shape::Atom(atom) | Shape::Named(_, atom) => match atom {
             "Text" => ensure!(value.is_string(), "expected Text"),
+            "Blob" => {
+                blob_hex(value)?;
+            }
             "UInt" => ensure!(
                 value.as_i64().is_some_and(|x| x >= 0),
                 "expected UInt through i64::MAX"

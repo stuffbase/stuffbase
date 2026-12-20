@@ -5,6 +5,7 @@ use stuffbase_schema::{Field as Property, Shape::*};
 // A member may have its own absent, empty or non-empty collection. The
 // same physical parent must be used for filtering, projection and replay.
 const SCHEMA: Schema = Schema {
+    unique: &[],
     definitions: &[
         Definition {
             name: "Shelf",

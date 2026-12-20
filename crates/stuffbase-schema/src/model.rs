@@ -98,6 +98,8 @@ pub struct Definition {
 #[derive(Debug)]
 pub struct Schema {
     pub definitions: &'static [Definition],
+    /// Each key lists the scalar paths that must be unique together.
+    pub unique: &'static [&'static [&'static str]],
 }
 
 impl Schema {
@@ -122,7 +124,12 @@ impl Schema {
                 json!({"name": d.name, "kind": kind, "fields": fields})
             })
             .collect();
-        json!({"definitions": definitions})
+        // Keep the identity of existing unconstrained databases unchanged.
+        let mut descriptor = json!({"definitions": definitions});
+        if !self.unique.is_empty() {
+            descriptor["unique"] = json!(self.unique);
+        }
+        descriptor
     }
 
     pub fn get(&self, name: &str) -> Option<&'static Definition> {
@@ -236,7 +243,57 @@ impl Schema {
         for def in self.definitions {
             self.walk(def.name, |_, _| {})?;
         }
+        for &key in self.unique {
+            if key.is_empty() {
+                return Err("empty unique key".into());
+            }
+            let mut relation = None;
+            let mut seen = HashSet::new();
+            for &path in key {
+                if !seen.insert(path) {
+                    return Err(format!("duplicate unique field: {path}"));
+                }
+                let current = self.unique_relation(path)?;
+                if relation.replace(current).is_some_and(|r| r != current) {
+                    return Err(format!("unique key spans different relations: {key:?}"));
+                }
+            }
+        }
         Ok(())
+    }
+
+    // An embedded value shares its enclosing row. A parent has a separate
+    // declaration and must be addressed directly, never through a subtype.
+    fn unique_relation<'a>(&self, path: &'a str) -> Result<&'a str, String> {
+        let invalid = || format!("invalid unique field: {path}");
+        let (root, fields) = path.split_once('.').ok_or_else(invalid)?;
+        let mut def = self
+            .get(root)
+            .filter(|d| d.kind != Kind::Value)
+            .ok_or_else(invalid)?;
+        let mut parts = fields.split('.').peekable();
+        while let Some(part) = parts.next() {
+            let name = part.trim_end_matches("[]");
+            let field = def
+                .fields
+                .iter()
+                .find(|f| f.name == name)
+                .ok_or_else(invalid)?;
+            let (shape, depth) = field.shape.element()?;
+            if part.len() - name.len() != depth * 2 {
+                return Err(invalid());
+            }
+            match shape {
+                Shape::Object(target) => def = self.get(target).ok_or_else(invalid)?,
+                Shape::Atom(_) | Shape::Named(..) | Shape::Link(_) if parts.peek().is_none() => {
+                    return Ok(path
+                        .rsplit_once("[]")
+                        .map_or(root, |(relation, _)| relation));
+                }
+                _ => return Err(invalid()),
+            }
+        }
+        Err(invalid())
     }
 }
 

@@ -38,20 +38,24 @@ assert_eq!(result["total"], 1);
 
 ```sh
 cargo test --locked -p stuffbase
-cargo run --locked -p stuffbase --example workshop
+cargo run --locked -p stuffbase --features http --example workshop
 ```
 
-[车间样例](examples/workshop/schema.rs) 只声明一次 `Location`，同时用于资产的位置和检查记录中的工位。`Asset` 是抽象类，`Tool` 与 `Cabinet` 继承它，`Loan` 可以指向任一子类。样例只启动一个绑定 127.0.0.1 随机端口的进程，输出 API 地址；数据仅存于内存，Ctrl+C 即结束。用配套 Web 的 `cargo run --example workshop -- ../stuffbase-web/public` 可直接浏览，不需要自定义视图。演示服务不提供身份验证，不用于真实数据。
+[车间样例](examples/workshop/schema.rs) 只声明一次 `Location`，同时用于资产的位置和检查记录中的工位。`Asset` 是抽象类，`Tool` 与 `Cabinet` 继承它，`Loan` 可以指向任一子类。样例只启动一个绑定 127.0.0.1 随机端口的进程，输出 API 地址；数据仅存于内存，Ctrl+C 即结束。用配套 Web 的 `cargo run --features http --example workshop -- ../stuffbase-web/public` 可直接浏览，不需要自定义视图。演示服务不提供身份验证，不用于真实数据。
 
 ## 写入和存储
 
-- `Database::memory(&SCHEMA)` 或 `Database::create(path, &SCHEMA)` 新建。`open`、`open_readonly` 要求格式标记和声明图一致；不自动修改已有数据库，声明改变需显式迁移。默认格式 `TDB1` 与采用自定义映射的应用数据库相互独立。
+- `Database::memory(&SCHEMA)` 或 `Database::create(path, &SCHEMA)` 新建。`open`、`open_readonly` 要求格式标记和声明图一致；不自动修改已有数据库，声明改变需显式迁移。版本 2 只保存 32 字节结构指纹，不保存完整声明图；不直接打开版本 1，请先用原版导出。`snapshot` 输出一致性副本且不覆盖目标，`verify` 检查结构与外键。
 - `insert`、`replace` 支持类型化对象；`transaction` 闭包可通过 `Writer` 的 `insert_data`、`replace_data` 传入类型名和数据对象。闭包返回错误时回滚，便于在同一事务中执行应用校验。替换必须保持具体类型，默认不提供硬删除或任意 SQL 的 HTTP 入口。
 - `Value` 按路径内联；`Parent` 只指向抽象类，父子表共享实体 ID。`Link` 以规范正整数十进制字符串传输，在提交时由目标类型表外键检查。循环引用允许，循环内联定义不允许。`UInt` 上限是 `i64::MAX`。`Token` 非空且不能带首尾空白。`DateTime` 保留精度。`Option` 允许缺省或 `null`，禁止直接嵌套两层 `Option`。
 - `List` 可以重复，数组表示从零连续的位置，亦可用 `{"positioned":[{"position":"-2","value":...}]}` 表示带符号的稀疏位置。`Set` 无序，动态数据入口拒绝重复成员；类型化 `Set` 在构造时已去重。嵌套集合按父成员关联；缺失容器、空容器、缺失成员互不等同。
 - 已有应用可实现 `storage::Adapter` 和 `query::Adapter`，复用 DDL、行映射和同一查询执行器，同时自管事务、校验和兼容布局。低层 `write_with` 接受**已校验**的规范数据，不能直接暴露给外部输入。适配器 SQL 是可信编译期代码，禁止拼接来自请求的值。
 
+- `Blob` 是任意二进制值，JSON 使用偶数长度的小写十六进制，空字节与缺失值不同。集合成员上的 `unique("Batch.entries[].code", "Batch.entries[].region");` 跨全部拥有者生效。`Writer::query` 可读取本事务的修改；`insert_at` 允许离线导入保留正整数 ID。
+
 ## 只读协议
+
+打开 `http` 特性即可将已认证的请求直接交给 `db.read_api().respond(req)`。宿主无需枚举路由或重写数据。HTTP 适配器按请求 1 MiB、响应 16 MiB 限制传输量，不限制执行中的内存。仅给可完整读取此库的用户开放。
 
 宿主将方法、路径和 JSON 字节传给 `Database::request`，返回 JSON 值。宿主负责鉴权、同源策略、请求与响应限制、错误脱敏。独立界面只依赖以下三个入口：
 

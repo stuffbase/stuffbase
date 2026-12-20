@@ -7,7 +7,7 @@ mod values;
 
 pub use list::{List, Position};
 pub use model::{Definition, Field, Kind, Schema, Shape};
-pub use values::{Address, DateTime, Leaf, Link, Parent, Set, Text, Token, UInt};
+pub use values::{Address, Blob, DateTime, Leaf, Link, Parent, Set, Text, Token, UInt};
 
 /// One field type supplies its description and its borrowed value traversal.
 pub trait Describe {
@@ -76,6 +76,22 @@ macro_rules! __scalar_struct {
 }
 
 /// A name and field list are repeated mechanically; types implement the behavior.
+/// Place `unique` declarations before the types. Use the declaring entity or
+/// abstract type and mark each collection boundary with `[]`. Keys apply to
+/// all rows of one relation, not just members belonging to the same owner.
+/// ```
+/// use stuffbase_schema::*;
+/// fields! {
+///     pub static MODEL;
+///     unique("Base.entries[].namespace", "Base.entries[].key");
+///     unique("Other.code");
+///     Entry: Value { namespace: Token, key: Text }
+///     Base: Abstract { entries: List<Entry> }
+///     Other: Entity { base: Parent<Base>, code: Token }
+/// }
+/// MODEL.check().unwrap();
+/// ```
+///
 /// ```
 /// use stuffbase_schema::*;
 /// fields! { pub static MODEL; Note: Entity { title: Text, next: Option<Link<Note>> } }
@@ -87,7 +103,13 @@ macro_rules! __scalar_struct {
 /// ```
 #[macro_export]
 macro_rules! fields {
-    (pub static $schema:ident; $( $(#[$attr:meta])* $name:ident : $kind:ident {
+    (pub static $schema:ident; $($rest:tt)*) => {
+        $crate::fields!(@parse $schema [] $($rest)*);
+    };
+    (@parse $schema:ident [$($keys:expr,)*] unique($($path:literal),+ $(,)?); $($rest:tt)*) => {
+        $crate::fields!(@parse $schema [$($keys,)* &[$($path),+],] $($rest)*);
+    };
+    (@parse $schema:ident [$($keys:expr,)*] $( $(#[$attr:meta])* $name:ident : $kind:ident {
         $( $(#[$field_attr:meta])* $field:ident : $ty:ty ),* $(,)?
     } )+) => {
         $(
@@ -117,6 +139,7 @@ macro_rules! fields {
             }
         )+
         pub static $schema: $crate::Schema = $crate::Schema {
+            unique: &[$($keys,)*],
             definitions: &[$( <$name as $crate::Named>::DEFINITION, )+],
         };
     };
