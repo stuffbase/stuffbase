@@ -49,6 +49,10 @@ Open the printed loopback URL. No Node.js, frontend build, account, or external 
 
 The interesting part is [the entire schema](examples/workshop/schema.rs). `Tool` and `Cabinet` inherit `Asset`. An asset's location and an inspection station share the **same** `Location` value type. A loan can refer to either kind of asset. The explorer reads the schema over HTTP; it contains no workshop-specific code.
 
+## Collections and records
+
+Use `group: {by, select, sort}` to project and sort collection keys separately from their members. A Link key is one object, even on a reverse path. Keep the root `select` and `sort` for the records revealed by drilling or expanding. See [collection queries and replay](docs/collections.md).
+
 ## Follow a link either way
 
 `Asset.owner` points to a `Technician`. Starting at a technician, request their name, count just their tools (not cabinets), and expand a page of tools. No reverse field is stored or declared on `Technician`.

@@ -301,7 +301,7 @@ pub(super) fn requested(
         filter_keys(&req.within, 0, &mut keys, &mut context_count)?;
         keys.insert(req.field.clone());
     }
-    let groups = q.groups.as_deref().unwrap_or_default();
+    let groups = q.axes();
     ensure!(groups.len() <= MAX_GROUPS, "too many groups");
     ensure!(q.sort.len() <= MAX_SORT, "too many sort fields");
     keys.extend(groups.iter().cloned());

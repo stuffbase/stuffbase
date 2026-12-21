@@ -55,6 +55,8 @@ cargo run --locked -p stuffbase --features http --example workshop
 
 ## 只读协议
 
+`group: {by, select, sort}` 独立指定集合的维度、字段与顺序。集合字段来自分组键和 `$count`；引用键可以递归展开。根 `select` 和 `sort` 只控制记录。连续量自然终止时直接用记录配置，不需要移除分组；「完全展开」则主动清除分组，保留筛选。参见[示例与回放语义](docs/collections.md)。
+
 业务库始终只读。需要「已保存的查询」时，宿主可选择单独的私有路径，用 `let saved = stuffbase::SavedQueries::open(path)?;` 和 `db.read_api().with_saved(&saved)` 挂载 `/api/saved`。同一保存库的使用者可以互相查看、重命名和移除保存项，必须按数据集和授权范围隔离。保存的是查询条件、字段顺序和布局，不是数据快照。参见[协议、示例和权限边界](docs/saved.md)。
 
 `Link` 自动生成反向引用，不改表、不加反向业务字段。例如 `Asset.owner` 指向 `Technician`，从后者选择 `<Asset.owner[Tool]` 就只看工具；`.count` 可排序，`>Asset.location.room` 可继续筛选与分组。`GET /api/model` 中字段的 `reverse` 表明声明字段、声明类和来源类型。

@@ -231,7 +231,7 @@ impl Partition {
 
 fn sort_groups(groups: &mut [Group], dimensions: &[&Field], query: &Query) {
     let priorities: Vec<_> = query
-        .sort
+        .collection_order()
         .iter()
         .map(|rule| {
             let axis = (rule.field != SIZE_KEY).then(|| {
@@ -301,7 +301,7 @@ impl Query {
         dimensions.sort_by_key(|f| &f.key);
         ensure!(total <= MAX_COMBINATIONS, "too many combinations");
         let mut groups = vec![];
-        let sorted = !self.sort.is_empty();
+        let sorted = !self.collection_order().is_empty();
         let mut skip = if sorted { 0 } else { self.offset };
         let mut more = false;
         let partitions = partitions(db, &dimensions, from, args)?;
@@ -339,17 +339,18 @@ impl Query {
         }
         let mut links = BTreeSet::new();
         let page: Vec<_> = groups.into_iter().skip(skip).take(self.limit).collect();
-        let mut projected = if let Some(selection) = &self.select {
-            // Keep repetitions across buckets in the aggregate result budget.
-            let ids: Vec<_> = page
-                .iter()
-                .flat_map(|g| g.samples)
-                .filter(|&id| id != 0)
-                .collect();
-            Some(projection::project(adapter, db, &self.class, selection, &ids)?.into_iter())
-        } else {
-            None
-        };
+        let mut projected =
+            if let Some(selection) = self.select.as_ref().filter(|_| self.collection().is_none()) {
+                // Keep repetitions across buckets in the aggregate result budget.
+                let ids: Vec<_> = page
+                    .iter()
+                    .flat_map(|g| g.samples)
+                    .filter(|&id| id != 0)
+                    .collect();
+                Some(projection::project(adapter, db, &self.class, selection, &ids)?.into_iter())
+            } else {
+                None
+            };
         let cards = if self.cards == Some(true) {
             let ids = page
                 .iter()
@@ -388,7 +389,11 @@ impl Query {
                 Ok(result)
             })
             .collect::<Result<_>>()?;
-        let labels = labels(adapter, db, links)?;
+        let labels = if self.collection().is_none() {
+            labels(adapter, db, links)?
+        } else {
+            BTreeMap::new()
+        };
         for group in &mut groups {
             let parts = group["parts"].as_array_mut().unwrap();
             for (f, part) in dimensions.iter().zip(parts.iter_mut()) {
@@ -402,6 +407,17 @@ impl Query {
                 }
             }
             parts.sort_by_key(|p| keys.iter().position(|k| p["field"] == *k));
+        }
+        if let Some(collection) = self.collection() {
+            let default;
+            let selection = match &collection.select {
+                Some(select) => select,
+                None => {
+                    default = Select::axes(keys);
+                    &default
+                }
+            };
+            projection::project_groups(adapter, db, fields, keys, selection, &mut groups)?;
         }
         Ok(Some(
             json!({"total":total,"items":[],"grouped":true,"groups":groups,"labels":labels,"more":more}),

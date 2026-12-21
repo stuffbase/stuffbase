@@ -12,6 +12,8 @@ The host selects the file, **not the client**. Keep it outside the web root in a
 
 ## Wire format
 
+The browser can store an object-valued [group](collections.md) instead of the legacy `groups` array. The two selections and sort lists round-trip separately, including nested field order. Layout is shared. The string form of `group` is a legacy API request, not an explorer bookmark.
+
 `GET /api/saved` returns `{"items":[...]}` newest first. The three POST actions return the complete list after the transaction. Send `Content-Type: application/json` and `X-Stuffbase-Action: saved` on writes. The HTTP adapter rejects cross-site writes when the browser supplies Fetch Metadata. Do not enable untrusted CORS origins. For other HTTP frameworks, the host must enforce equivalent protections; `request_json` is a trusted in-process API and does not inspect HTTP headers. Prefer it over reserializing a `Value` to keep nested column order intact.
 
 ```json

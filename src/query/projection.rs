@@ -11,6 +11,16 @@ pub(super) const MAX_ALIAS: usize = 128;
 pub struct Selection(BTreeMap<String, Entry>);
 
 impl Selection {
+    pub(super) fn axes(keys: &[String]) -> Self {
+        Self(
+            keys.iter()
+                .map(String::as_str)
+                .chain([SIZE_KEY])
+                .map(|k| (k.to_owned(), Entry::Scalar(k.to_owned())))
+                .collect(),
+        )
+    }
+
     // Browser members are ordered by their JavaScript keys. Disallow aliases
     // that would reorder columns or cannot round-trip safely as plain objects.
     pub(super) fn check_browser(&self) -> Result<()> {
@@ -48,15 +58,22 @@ struct Relation {
     field: String,
     #[serde(default, deserialize_with = "argument")]
     class: Option<String>,
-    #[serde(default, deserialize_with = "clauses")]
-    filters: Vec<Filter>,
-    #[serde(default, deserialize_with = "clauses")]
-    sort: Vec<Sort>,
+    #[serde(default, deserialize_with = "optional_clauses")]
+    filters: Option<Vec<Filter>>,
+    #[serde(default, deserialize_with = "optional_clauses")]
+    sort: Option<Vec<Sort>>,
     #[serde(default, deserialize_with = "bound")]
     limit: Option<usize>,
     #[serde(default, deserialize_with = "bound")]
     offset: Option<usize>,
     select: Selection,
+}
+
+// Even an explicit [] is not an argument of a group key.
+fn optional_clauses<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Vec<T>>, D::Error> {
+    clauses(d).map(Some)
 }
 
 fn bound<'de, D: Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
@@ -195,8 +212,9 @@ fn relation_sql(
     f: &Field,
     r: &Relation,
 ) -> Result<(String, Vec<Sql>)> {
+    let sort = r.sort.as_deref().unwrap_or_default();
     ensure!(
-        f.many || (r.sort.is_empty() && r.limit.is_none() && r.offset.is_none()),
+        f.many || (sort.is_empty() && r.limit.is_none() && r.offset.is_none()),
         "cannot page or sort a single Link"
     );
     let limit = r.limit.unwrap_or_else(default_limit);
@@ -205,19 +223,18 @@ fn relation_sql(
         (1..=100).contains(&limit) && offset <= i64::MAX as usize,
         "invalid relation page"
     );
-    ensure!(r.sort.len() <= MAX_SORT, "too many sort fields");
+    ensure!(sort.len() <= MAX_SORT, "too many sort fields");
     let q = Query(Named(QueryFields {
         class: class.to_owned(),
         search: None,
         ids: None,
         cards: None,
         select: None,
-        filters: r.filters.clone(),
+        filters: r.filters.clone().unwrap_or_default(),
         group: None,
         groups: None,
         choices: None,
-        sort: r
-            .sort
+        sort: sort
             .iter()
             .map(|s| Sort {
                 field: s.field.clone(),
@@ -486,4 +503,125 @@ pub(super) fn project(
     let result = plan.load(adapter, tx, ids, &mut budget)?;
     serde_json::to_writer(ByteLimit(MAX_BYTES), &result)?;
     Ok(result)
+}
+
+// The replay predicate carries the exact key; the label may be translated or
+// replaced by a Link's display name. An empty scope instead tests its count.
+fn group_key<'a>(field: &Field, part: &'a Value) -> Result<Option<&'a str>> {
+    let filter = &part["filter"];
+    if filter["field"] != field.key || filter["op"] == "missing" {
+        return Ok(None);
+    }
+    filter["value"]
+        .as_str()
+        .map(Some)
+        .context("missing group value")
+}
+
+fn group_value(field: &Field, part: &Value) -> Result<Value> {
+    let Some(lower) = group_key(field, part)? else {
+        return Ok(Value::Null);
+    };
+    let upper = part["filter"]["end"].as_str().unwrap_or(lower);
+    Ok(match field.kind {
+        "Link" | "Token" => Value::from(lower),
+        "Bool" => Value::Bool(lower.parse()?),
+        "DateTime" => json!({"lower":lower,"upper":upper}),
+        "UInt" => json!({"lower":lower.parse::<u64>()?,"upper":upper.parse::<u64>()?}),
+        _ => bail!("invalid group field"),
+    })
+}
+
+pub(super) fn project_groups(
+    adapter: &dyn Adapter,
+    tx: &Connection,
+    fields: &[Field],
+    by: &[String],
+    selection: &Selection,
+    groups: &mut [Value],
+) -> Result<()> {
+    let mut nodes = selection.0.len();
+    let mut budget = Budget {
+        rows: MAX_ROWS
+            .checked_sub(groups.len())
+            .context("select row limit exceeded")?,
+        bytes: MAX_BYTES,
+    };
+    let mut data = vec![json!({}); groups.len()];
+    let mut expansions = vec![];
+    for (alias, entry) in &selection.0 {
+        budget.charge((alias.len() + 3) * groups.len())?;
+        let key = match entry {
+            Entry::Scalar(key) if key == SIZE_KEY => {
+                for (row, group) in data.iter_mut().zip(groups.iter()) {
+                    row[alias] = group["count"].clone();
+                }
+                continue;
+            }
+            Entry::Scalar(key) => key,
+            Entry::Edge(Named(r)) => &r.field,
+        };
+        let axis = by
+            .iter()
+            .position(|k| k == key)
+            .context("select a group key")?;
+        let field = fields
+            .iter()
+            .find(|f| &f.key == key)
+            .context("unknown group key")?;
+        if let Entry::Edge(Named(r)) = entry {
+            ensure!(
+                r.filters.is_none() && r.sort.is_none() && r.limit.is_none() && r.offset.is_none(),
+                "cannot filter, sort or page a group key"
+            );
+            let target = field.target.context("expected a Link group key")?;
+            let class = r.class.as_deref().unwrap_or(target);
+            ensure!(
+                compatible(adapter.schema(), class, target),
+                "invalid relation class"
+            );
+            let child = compile(adapter, tx, class, &r.select, 1, &mut nodes)?;
+            let mut keys = Vec::with_capacity(groups.len());
+            for (row, group) in data.iter_mut().zip(groups.iter()) {
+                let key = group_key(field, &group["parts"][axis])?;
+                keys.push(key.map(str::parse::<i64>).transpose()?);
+                row[alias] = Value::Null;
+            }
+            if keys.iter().any(Option::is_some) {
+                expansions.push((alias, class, child, keys));
+            }
+        } else {
+            let mut remaining = ByteLimit(budget.bytes);
+            for (row, group) in data.iter_mut().zip(groups.iter()) {
+                let value = group_value(field, &group["parts"][axis])?;
+                serde_json::to_writer(&mut remaining, &value)?;
+                row[alias] = value;
+            }
+            budget.bytes = remaining.0;
+        }
+    }
+    // Narrow in bulk *before* loading the subtree. Keep original ordinals so
+    // repeated IDs consume budget separately and unmatched slots stay null.
+    for (alias, class, child, keys) in expansions {
+        let (table, _) = library::root(adapter, class)?;
+        let mut stmt = tx.prepare(&format!(
+            "SELECT shelf.key,c.id FROM json_each(?) shelf CROSS JOIN {table} c ON c.id=shelf.value"
+        ))?;
+        let mut rows = stmt.query([serde_json::to_string(&keys)?])?;
+        let mut slots = vec![];
+        let mut ids = vec![];
+        while let Some(row) = rows.next()? {
+            slots.push(usize::try_from(row.get::<_, i64>(0)?)?);
+            ids.push(row.get(1)?);
+        }
+        let values = child.load(adapter, tx, &ids, &mut budget)?;
+        for (slot, value) in slots.into_iter().zip(values) {
+            data[slot][alias] = value;
+        }
+    }
+    serde_json::to_writer(ByteLimit(MAX_BYTES), &data)?;
+    for (group, row) in groups.iter_mut().zip(data) {
+        group["data"] = row;
+    }
+    Ok(())
 }

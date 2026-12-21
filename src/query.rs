@@ -154,7 +154,8 @@ pub struct QueryFields {
     cards: Option<bool>,
     #[serde(default, deserialize_with = "clauses")]
     filters: Vec<Filter>,
-    group: Option<String>,
+    #[serde(default, deserialize_with = "group_request")]
+    group: Option<GroupRequest>,
     #[serde(default, deserialize_with = "group_keys")]
     groups: Option<Vec<String>>,
     #[serde(default, deserialize_with = "clauses")]
@@ -172,6 +173,47 @@ fn default_limit() -> usize {
 
 fn group_keys<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
     Vec::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GroupRequest {
+    Legacy(String),
+    Collection(Named<CollectionQuery>),
+}
+
+fn group_request<'de, D: Deserializer<'de>>(d: D) -> Result<Option<GroupRequest>, D::Error> {
+    GroupRequest::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CollectionQuery {
+    by: Vec<String>,
+    #[serde(default, deserialize_with = "projection::decode")]
+    select: Option<Select>,
+    #[serde(default, deserialize_with = "clauses")]
+    sort: Vec<Sort>,
+}
+
+impl Query {
+    fn collection(&self) -> Option<&CollectionQuery> {
+        match &self.group {
+            Some(GroupRequest::Collection(Named(group))) => Some(group),
+            _ => None,
+        }
+    }
+
+    fn axes(&self) -> &[String] {
+        self.collection()
+            .map(|g| g.by.as_slice())
+            .or(self.groups.as_deref())
+            .unwrap_or_default()
+    }
+
+    fn collection_order(&self) -> &[Sort] {
+        self.collection().map_or(&self.sort, |g| &g.sort)
+    }
 }
 
 fn choice_request<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Choices>, D::Error> {
@@ -544,7 +586,7 @@ pub fn class_model(adapter: &dyn Adapter) -> Value {
         "defaultLimit":default_limit(), "maxLimit":100
     });
     json!({"definitions":schema.descriptor()["definitions"],"classes": classes, "limits":limits,
-        "select":selection,"sizeKey":SIZE_KEY,"browse":library::model()})
+        "select":selection,"groupProjection":true,"sizeKey":SIZE_KEY,"browse":library::model()})
 }
 
 impl Field {
@@ -701,19 +743,19 @@ struct Prepared {
     args: Vec<Sql>,
 }
 
-fn prepare(adapter: &dyn Adapter, query: &Query) -> Result<Prepared> {
+fn prepare(adapter: &dyn Adapter, tx: &Connection, query: &Query) -> Result<Prepared> {
     ensure!(
         (1..=100).contains(&query.limit) && query.offset <= i64::MAX as usize,
         "invalid page"
     );
     ensure!(query.filters.len() <= MAX_FILTERS, "too many filters");
+    let legacy = matches!(query.group, Some(GroupRequest::Legacy(_)));
     ensure!(
-        query.select.is_none()
-            || (query.choices.is_none() && query.group.is_none() && query.cards != Some(true)),
+        query.select.is_none() || (query.choices.is_none() && !legacy && query.cards != Some(true)),
         "select cannot be combined with cards, choices or legacy group"
     );
     ensure!(
-        query.group.is_none()
+        !legacy
             || (query.groups.is_none()
                 && query.sort.is_empty()
                 && query.choices.is_none()
@@ -722,6 +764,15 @@ fn prepare(adapter: &dyn Adapter, query: &Query) -> Result<Prepared> {
                 && query.cards.is_none()),
         "conflicting group modes"
     );
+    if let Some(collection) = query.collection() {
+        ensure!(
+            !collection.by.is_empty()
+                && query.groups.is_none()
+                && query.choices.is_none()
+                && query.cards != Some(true),
+            "invalid collection query"
+        );
+    }
     let (table, direct) = library::root(adapter, &query.class)?;
     let (fields, filter_count) = paths::requested(adapter, direct, query)?;
     let field = |key: &str| {
@@ -730,7 +781,7 @@ fn prepare(adapter: &dyn Adapter, query: &Query) -> Result<Prepared> {
             .find(|f| f.key == key)
             .context("invalid field for class")
     };
-    let keys = query.groups.as_deref().unwrap_or_default();
+    let keys = query.axes();
     ensure!(keys.len() <= MAX_GROUPS, "too many groups");
     let mut grouped = BTreeSet::new();
     for key in keys {
@@ -738,20 +789,38 @@ fn prepare(adapter: &dyn Adapter, query: &Query) -> Result<Prepared> {
         ensure!(f.groupable, "field is not groupable");
         ensure!(grouped.insert(key), "duplicate group");
     }
-    ensure!(query.sort.len() <= MAX_SORT, "too many sort fields");
-    let mut sorted = BTreeSet::new();
-    for sort in &query.sort {
-        ensure!(
-            matches!(sort.dir.as_str(), "asc" | "desc") && sorted.insert(&sort.field),
-            "invalid sort"
-        );
-        let allowed = if keys.is_empty() {
-            field(&sort.field)?.sortable
-        } else {
-            sort.field == SIZE_KEY
-                || (grouped.contains(&sort.field) && field(&sort.field)?.group_sortable)
-        };
-        ensure!(allowed, "invalid sort");
+    let validate_order = |rules: &[Sort], collection: bool| -> Result<()> {
+        ensure!(rules.len() <= MAX_SORT, "too many sort fields");
+        let mut sorted = BTreeSet::new();
+        for sort in rules {
+            ensure!(
+                matches!(sort.dir.as_str(), "asc" | "desc") && sorted.insert(&sort.field),
+                "invalid sort"
+            );
+            let allowed = if collection {
+                sort.field == SIZE_KEY
+                    || (grouped.contains(&sort.field) && field(&sort.field)?.group_sortable)
+            } else {
+                field(&sort.field)?.sortable
+            };
+            ensure!(allowed, "invalid sort");
+        }
+        Ok(())
+    };
+    validate_order(
+        &query.sort,
+        query.collection().is_none() && !keys.is_empty(),
+    )?;
+    if let Some(collection) = query.collection() {
+        validate_order(&collection.sort, true)?;
+        // Validate both result shapes, even on empty or terminal pages. Do
+        // not read member objects in order to build a collection preview.
+        if let Some(select) = &collection.select {
+            projection::project_groups(adapter, tx, &fields, keys, select, &mut [])?;
+        }
+        if let Some(select) = &query.select {
+            projection::project(adapter, tx, &query.class, select, &[])?;
+        }
     }
     let (from, args) = query.scope(adapter, &table, &fields)?;
     Ok(Prepared {
@@ -769,7 +838,7 @@ pub(crate) fn validate_saved(adapter: &dyn Adapter, tx: &Connection, bytes: &[u8
     ensure!(
         object.keys().all(|k| matches!(
             k.as_str(),
-            "class" | "search" | "filters" | "groups" | "sort" | "offset" | "select"
+            "class" | "search" | "filters" | "groups" | "group" | "sort" | "offset" | "select"
         )),
         "unsupported saved field"
     );
@@ -781,10 +850,19 @@ pub(crate) fn validate_saved(adapter: &dyn Adapter, tx: &Connection, bytes: &[u8
             && query.offset as u64 <= 9_007_199_254_740_991u64 - default_limit() as u64,
         "invalid saved page"
     );
-    prepare(adapter, &query)?;
+    ensure!(
+        !matches!(query.group, Some(GroupRequest::Legacy(_))),
+        "unsupported saved group"
+    );
+    prepare(adapter, tx, &query)?;
+    if let Some(select) = query.collection().and_then(|g| g.select.as_ref()) {
+        select.check_browser()?;
+    }
     if let Some(select) = &query.select {
         select.check_browser()?;
-        projection::project(adapter, tx, &query.class, select, &[])?;
+        if query.collection().is_none() {
+            projection::project(adapter, tx, &query.class, select, &[])?;
+        }
     }
     Ok(())
 }
@@ -799,15 +877,18 @@ pub(crate) fn in_transaction(
         filter_count,
         from,
         args,
-    } = prepare(adapter, &query)?;
-    let keys = query.groups.as_deref().unwrap_or_default();
+    } = prepare(adapter, tx, &query)?;
+    let keys = query.axes();
     let field = |key: &str| {
         fields
             .iter()
             .find(|f| f.key == key)
             .context("invalid field for class")
     };
-    let group = query.group.as_deref().map(field).transpose()?;
+    let group = match &query.group {
+        Some(GroupRequest::Legacy(key)) => Some(field(key)?),
+        _ => None,
+    };
     if let Some(g) = group {
         ensure!(g.via.is_empty() && g.groupable, "field is not groupable");
     }
