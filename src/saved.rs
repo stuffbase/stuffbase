@@ -6,6 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use std::{fs, io::ErrorKind, path::Path, sync::Mutex};
 
+mod presentation;
+
 const APP_ID: i64 = 0x53425131; // SBQ1
 const VERSION: i64 = 1;
 pub(crate) const MAX_BODY: usize = 64 * 1024;
@@ -135,7 +137,7 @@ impl SavedQueries {
             let changed = match change {
                 Change::Save(name, query, layout) => tx.execute(
                     "INSERT INTO queries(name,query,layout) VALUES(?,?,?)",
-                    params![name, query.get(), layout],
+                    params![name, query, layout],
                 )?,
                 Change::Delete(id) => tx.execute("DELETE FROM queries WHERE id=?", [id])?,
                 Change::Rename(id, name) => {
@@ -162,6 +164,8 @@ struct Item {
     name: String,
     query: Box<RawValue>,
     layout: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presentation: Option<Box<RawValue>>,
 }
 
 fn list(db: &Connection) -> Result<Vec<u8>> {
@@ -170,13 +174,23 @@ fn list(db: &Connection) -> Result<Vec<u8>> {
     let mut items = Vec::new();
     while let Some(row) = rows.next()? {
         ensure!(items.len() < MAX_ITEMS, "too many saved queries");
-        let query = row.get_ref(2)?.as_str()?;
-        ensure!(query.len() <= MAX_BODY, "saved query too large");
+        let stored = row.get_ref(2)?.as_str()?;
+        ensure!(stored.len() <= MAX_BODY, "saved query too large");
+        // Original v1 rows are always query objects. Only views with metadata
+        // use a private [query, presentation] pair in the same TEXT column.
+        let (query, presentation) = if stored.starts_with('[') {
+            let (query, presentation) =
+                serde_json::from_str::<(Box<RawValue>, Box<RawValue>)>(stored)?;
+            (query, Some(presentation))
+        } else {
+            (serde_json::from_str(stored)?, None)
+        };
         items.push(Item {
             id: row.get::<_, i64>(0)?.to_string(),
             name: row.get(1)?,
-            query: serde_json::from_str(query)?,
+            query,
             layout: row.get(3)?,
+            presentation,
         });
     }
     Ok(serde_json::to_vec(&List { items })?)
@@ -200,10 +214,12 @@ struct Envelope<'a> {
     layout: Option<String>,
     #[serde(borrow, default, deserialize_with = "present")]
     query: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present")]
+    presentation: Option<&'a RawValue>,
 }
 
-enum Change<'a> {
-    Save(String, &'a RawValue, String),
+enum Change {
+    Save(String, String, String),
     Delete(i64),
     Rename(i64, String),
 }
@@ -217,8 +233,8 @@ fn name(raw: String) -> Result<String> {
     Ok(name.to_owned())
 }
 
-impl<'a> Change<'a> {
-    fn parse(db: &Database<'_>, body: &'a [u8]) -> Result<Self> {
+impl Change {
+    fn parse(db: &Database<'_>, body: &[u8]) -> Result<Self> {
         ensure!(
             body.len() <= MAX_BODY && body.trim_ascii_start().starts_with(b"{"),
             "expected saved query action"
@@ -229,18 +245,29 @@ impl<'a> Change<'a> {
             name: title,
             layout,
             query,
+            presentation,
         } = serde_json::from_slice(body)?;
-        match (action.as_str(), id, title, layout, query) {
-            ("save", None, Some(title), Some(layout), Some(query)) => {
+        match (action.as_str(), id, title, layout, query, presentation) {
+            ("save", None, Some(title), Some(layout), Some(query), presentation) => {
                 ensure!(
                     matches!(layout.as_str(), "list" | "grid" | "table"),
                     "invalid layout"
                 );
                 db.validate_saved_query(query.get().as_bytes())?;
-                Ok(Self::Save(name(title)?, query, layout))
+                let stored = if let Some(view) = presentation {
+                    presentation::validate(view)?;
+                    // Raw values keep nested order and the pair is always
+                    // smaller than the original, size-checked save envelope.
+                    serde_json::to_string(&(query, view))?
+                } else {
+                    query.get().to_owned()
+                };
+                Ok(Self::Save(name(title)?, stored, layout))
             }
-            ("delete", Some(id), None, None, None) => Ok(Self::Delete(validate::decimal(&id)?)),
-            ("rename", Some(id), Some(title), None, None) => {
+            ("delete", Some(id), None, None, None, None) => {
+                Ok(Self::Delete(validate::decimal(&id)?))
+            }
+            ("rename", Some(id), Some(title), None, None, None) => {
                 Ok(Self::Rename(validate::decimal(&id)?, name(title)?))
             }
             _ => bail!("invalid saved query action"),

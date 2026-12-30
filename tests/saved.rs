@@ -14,6 +14,11 @@ fields! {
 
 const SAVE: &str = r#"{"action":"save","name":"  Example  ","layout":"table","query":{"class":"Unit","filters":[],"groups":[],"sort":[],"offset":40,"select":{"z":"Unit.name","a":{"field":"Unit.parent","select":{"y":"Unit.name","b":"Unit.parent"}}}}}"#;
 const PATH: &str = "/api/saved";
+const VIEW: &str = r#"{"record":{"renderer":"unknown.card-1_a","fields":{"z":{"renderer":"z"},"a":{"layout":"grid","fields":{"y":{"renderer":"y"},"b":{"renderer":"b"}}}}},"group":{"renderer":"group"}}"#;
+
+fn with_view(view: &str) -> String {
+    format!(r#"{{"presentation":{view},{}"#, &SAVE[1..])
+}
 
 #[test]
 fn whole_query_projects_only_selected_fields_in_groups_and_after_drill() -> Result<()> {
@@ -113,9 +118,11 @@ fn http_requires_explicit_json_write_headers_and_preserves_order() -> Result<()>
         send("POST", headers, SAVE, 403)?;
     }
     send("POST", &valid, &SAVE.replace("table", "invalid"), 422)?;
+    send("POST", &valid, &with_view("null"), 422)?;
     assert_eq!(send("GET", "", "", 200)?, r#"{"items":[]}"#);
-    let saved = send("POST", &valid, SAVE, 200)?;
+    let saved = send("POST", &valid, &with_view(VIEW), 200)?;
     assert!(saved.contains(r#""z":"Unit.name","a":"#));
+    assert!(saved.contains(VIEW));
     assert_eq!(send("GET", "", "", 200)?, saved);
     send(
         "POST",
@@ -136,12 +143,15 @@ fn explicit_mount_persists_raw_order_without_business_writes() -> Result<()> {
     assert!(db.request("GET", PATH, b"").is_err());
     assert!(db.request("POST", PATH, SAVE.as_bytes()).is_err());
     assert!(db.model().get("savedQueries").is_none());
+    assert!(db
+        .request("GET", "/api/model", b"")?
+        .get("savedPresentation")
+        .is_none());
     let saved = SavedQueries::open(&path)?;
     let api = db.read_api().with_saved(&saved).with_prefix("/browse/");
-    assert_eq!(
-        api.request("GET", "/browse/model", b"")?["savedQueries"],
-        true
-    );
+    let model = api.request("GET", "/browse/model", b"")?;
+    assert_eq!(model["savedQueries"], true);
+    assert_eq!(model["savedPresentation"], true);
     let route = "/browse/saved";
     assert!(api.request("GET", PATH, b"").is_err());
     assert!(api.request("GET", route, b"{}").is_err());
@@ -162,6 +172,7 @@ fn explicit_mount_persists_raw_order_without_business_writes() -> Result<()> {
     assert_eq!(api.request_json("GET", PATH, b"")?, bytes);
     let list = api.request("GET", PATH, b"")?;
     assert_eq!(list["items"][0]["name"], "Example");
+    assert!(list["items"][0].get("presentation").is_none());
     let id = list["items"][0]["id"].as_str().unwrap();
     let rename = json!({"action":"rename","name":"新名称","id":id});
     let updated = api.request("POST", PATH, &serde_json::to_vec(&rename)?)?;
@@ -180,6 +191,180 @@ fn explicit_mount_persists_raw_order_without_business_writes() -> Result<()> {
         api.request("POST", PATH, SAVE.as_bytes())?["items"][0]["id"],
         id
     );
+    Ok(())
+}
+
+#[test]
+fn presentation_coexists_with_plain_queries_and_keeps_raw_json() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("views");
+    let db = Database::memory(&INVENTORY)?;
+    let saved = SavedQueries::open(&path)?;
+    let api = db.read_api().with_saved(&saved);
+    let plain = api.request_json("POST", PATH, SAVE.as_bytes())?;
+    let body = with_view(VIEW).replace(r#""y":"Unit.name""#, r#""\u0079" : "Unit.name""#);
+    let query = body
+        .split_once(r#""query":"#)
+        .unwrap()
+        .1
+        .strip_suffix('}')
+        .unwrap();
+    let both = api.request_json("POST", PATH, body.as_bytes())?;
+    drop(saved);
+
+    let saved = SavedQueries::open(&path)?;
+    let api = db.read_api().with_saved(&saved);
+    assert_eq!(api.request_json("GET", PATH, b"")?, both);
+    let renamed = api.request_json(
+        "POST",
+        PATH,
+        br#"{"action":"rename","id":"2","name":"New"}"#,
+    )?;
+    let text = std::str::from_utf8(&renamed)?;
+    assert!(text.contains(query));
+    assert!(text.contains(VIEW));
+    let items = &serde_json::from_slice::<serde_json::Value>(&renamed)?["items"];
+    assert_eq!(
+        items[0]["presentation"],
+        serde_json::from_str::<serde_json::Value>(VIEW)?
+    );
+    assert_eq!(items[0]["query"], items[1]["query"]);
+    assert!(items[1].get("presentation").is_none());
+    assert_eq!(
+        api.request_json("POST", PATH, br#"{"action":"delete","id":"2"}"#)?,
+        plain
+    );
+    Ok(())
+}
+
+#[test]
+fn presentation_is_strict_and_only_allowed_on_save() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = SavedQueries::open(dir.path().join("views"))?;
+    let db = Database::memory(&INVENTORY)?;
+    let api = db.read_api().with_saved(&store);
+    let initial = api.request_json("POST", PATH, SAVE.as_bytes())?;
+    for view in [
+        "null",
+        "{}",
+        r#"[{"renderer":"a"}]"#,
+        r#"{"record":null}"#,
+        r#"{"record":{}}"#,
+        r#"{"record":["a"]}"#,
+        r#"{"rows":{"renderer":"a"}}"#,
+        r#"{"group":{"renderer":"a","options":{}}}"#,
+        r#"{"record":{"renderer":null}}"#,
+        r#"{"record":{"renderer":1}}"#,
+        r#"{"record":{"layout":"grid"}}"#,
+        r#"{"record":{"fields":{"items":{"layout":"unknown"}}}}"#,
+        r#"{"record":{"renderer":"a","fields":{}}}"#,
+        r#"{"group":{"fields":null}}"#,
+        r#"{"group":{"fields":[]}}"#,
+        r#"{"group":{"fields":{"a":null}}}"#,
+        r#"{"group":{"fields":{"a":{"fields":{"b":{}}}}}}"#,
+        r#"{"group":{"renderer":"a"},"\u0067roup":{"renderer":"b"}}"#,
+        r#"{"group":{"renderer":"a","renderer":"b"}}"#,
+        r#"{"group":{"fields":{"a":{"renderer":"x"},"\u0061":{"renderer":"y"}}}}"#,
+    ] {
+        assert!(
+            api.request("POST", PATH, with_view(view).as_bytes())
+                .is_err(),
+            "{view}"
+        );
+    }
+    for renderer in [
+        "",
+        "A",
+        "0x",
+        "-x",
+        "aA",
+        "a/",
+        "a\n",
+        "a中",
+        &"a".repeat(65),
+    ] {
+        let view = json!({"record":{"renderer":renderer}});
+        assert!(
+            api.request("POST", PATH, with_view(&view.to_string()).as_bytes())
+                .is_err(),
+            "{view}"
+        );
+    }
+    for alias in [
+        "",
+        "  ",
+        "a\n",
+        "0",
+        "123",
+        "__proto__",
+        "prototype",
+        "constructor",
+        "$serde_json::private::RawValue",
+        &"字".repeat(43),
+    ] {
+        let view = json!({"record":{"fields":{(alias):{"renderer":"x"}}}});
+        assert!(
+            api.request("POST", PATH, with_view(&view.to_string()).as_bytes())
+                .is_err(),
+            "{view}"
+        );
+    }
+    for body in [
+        format!(r#"{{"action":"rename","id":"1","name":"Other","presentation":{VIEW}}}"#),
+        format!(r#"{{"action":"delete","id":"1","presentation":{VIEW}}}"#),
+        format!(r#"{{"\u0070resentation":{VIEW},{}"#, &with_view(VIEW)[1..]),
+        SAVE.replace(r#""offset":40"#, &format!(r#""presentation":{VIEW}"#)),
+        with_view(VIEW).replace(r#""offset":40"#, r#""offset":40,"offset":40"#),
+    ] {
+        assert!(
+            api.request("POST", PATH, body.as_bytes()).is_err(),
+            "{body}"
+        );
+    }
+    let query = format!(r#"{{"class":"Unit","presentation":{VIEW}}}"#);
+    assert!(api.request("POST", "/api/query", query.as_bytes()).is_err());
+    assert_eq!(api.request_json("GET", PATH, b"")?, initial);
+    Ok(())
+}
+
+#[test]
+fn presentation_limits_include_both_roots_and_the_whole_request() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = SavedQueries::open(dir.path().join("views"))?;
+    let db = Database::memory(&INVENTORY)?;
+    let api = db.read_api().with_saved(&store);
+    let save = |view: serde_json::Value| {
+        api.request("POST", PATH, with_view(&view.to_string()).as_bytes())
+    };
+    let leaf = json!({"renderer":"a".repeat(64)});
+    let mut nested = leaf.clone();
+    for _ in 0..8 {
+        nested = json!({"fields":{"x":nested}});
+    }
+    save(json!({"group":nested}))?;
+    assert!(save(json!({"group":{"fields":{"x":nested}}})).is_err());
+
+    let mut fields = json!({});
+    for i in 0..254 {
+        fields[format!("field{i}")] = leaf.clone();
+    }
+    save(json!({"record":{"fields":fields},"group":leaf}))?;
+    fields["a".repeat(128)] = leaf.clone();
+    assert!(save(json!({"record":{"fields":fields},"group":leaf})).is_err());
+    save(json!({"record":{"fields":fields}}))?;
+
+    let body = with_view(VIEW);
+    let full = body.replacen(
+        r#""record":"#,
+        &format!(r#""record":{}"#, " ".repeat(65536 - body.len())),
+        1,
+    );
+    assert_eq!(full.len(), 65536);
+    let result = api.request_json("POST", PATH, full.as_bytes())?;
+    assert!(api
+        .request_json("POST", PATH, format!("{full} ").as_bytes())
+        .is_err());
+    assert_eq!(api.request_json("GET", PATH, b"")?, result);
     Ok(())
 }
 

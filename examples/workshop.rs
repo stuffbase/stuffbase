@@ -14,7 +14,8 @@ fn asset(root: &Path, path: &str) -> Option<(&'static str, String)> {
         "/select.js" | "/select.css" | "/saved.js" | "/saved.css" | "/table.js" | "/table.css"
         | "/fields.js" | "/relations.js" | "/explorer.js" | "/navigation.js" | "/browse.js"
         | "/render.js" | "/state.js" | "/cards.js" | "/buckets.js" | "/shell.js" | "/format.js"
-        | "/start.js" | "/style.css" | "/library.css" | "/cards.css" | "/buckets.css" => &path[1..],
+        | "/start.js" | "/presentation.js" | "/style.css" | "/library.css" | "/cards.css"
+        | "/buckets.css" => &path[1..],
         _ => return None,
     };
     let mime = if name.ends_with(".js") {

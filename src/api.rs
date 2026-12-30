@@ -123,6 +123,7 @@ impl<'a, 's> ReadApi<'a, 's> {
                 let mut model = self.db.model();
                 if self.saved.is_some() {
                     model["savedQueries"] = true.into();
+                    model["savedPresentation"] = true.into();
                 }
                 Ok(model)
             }

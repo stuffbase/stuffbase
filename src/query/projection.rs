@@ -21,18 +21,24 @@ impl Selection {
         )
     }
 
+    fn valid_alias(key: &str) -> bool {
+        !key.trim().is_empty() && key.len() <= MAX_ALIAS && !key.chars().any(char::is_control)
+    }
+
     // Browser members are ordered by their JavaScript keys. Disallow aliases
     // that would reorder columns or cannot round-trip safely as plain objects.
+    pub(crate) fn valid_saved_alias(key: &str) -> bool {
+        Self::valid_alias(key)
+            && !matches!(
+                key,
+                "__proto__" | "prototype" | "constructor" | "$serde_json::private::RawValue"
+            )
+            && !(key.bytes().all(|b| b.is_ascii_digit()) && (!key.starts_with('0') || key == "0"))
+    }
+
     pub(super) fn check_browser(&self) -> Result<()> {
         for (key, entry) in &self.0 {
-            ensure!(
-                !matches!(
-                    key.as_str(),
-                    "__proto__" | "prototype" | "constructor" | "$serde_json::private::RawValue"
-                ) && !(key.bytes().all(|b| b.is_ascii_digit())
-                    && (!key.starts_with('0') || key == "0")),
-                "invalid saved alias"
-            );
+            ensure!(Self::valid_saved_alias(key), "invalid saved alias");
             if let Entry::Edge(Named(edge)) = entry {
                 ensure!(
                     edge.offset.unwrap_or(0) as u64 <= 9_007_199_254_740_991,
@@ -91,10 +97,7 @@ impl<'de> Deserialize<'de> for Selection {
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Selection, A::Error> {
                 let mut entries = BTreeMap::new();
                 while let Some(key) = map.next_key::<String>()? {
-                    if key.trim().is_empty()
-                        || key.len() > MAX_ALIAS
-                        || key.chars().any(char::is_control)
-                    {
+                    if !Selection::valid_alias(&key) {
                         return Err(de::Error::custom("invalid select alias"));
                     }
                     if entries.contains_key(&key) {
