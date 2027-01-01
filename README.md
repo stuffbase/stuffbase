@@ -53,6 +53,14 @@ The interesting part is [the entire schema](examples/workshop/schema.rs). `Tool`
 
 Use `group: {by, select, sort}` to project and sort collection keys separately from their members. A Link key is one object, even on a reverse path. Keep the root `select` and `sort` for the records revealed by drilling or expanding. See [collection queries and replay](docs/collections.md).
 
+To find workshop assets whose serial ends in `-01` or `-02`, send this to `POST /api/query`:
+
+```json
+{"class":"Asset","filters":[{"field":"Asset.serial","op":"suffixAny","value":"-01,-02"}]}
+```
+
+`suffixAny` is available on `Text` and `Token`, including named scalars based on them. Supply one `value` string with 1–16 distinct, nonempty suffixes separated by ASCII commas, and no `end`. Each suffix is at most 128 UTF-8 bytes, with no leading or trailing whitespace or control characters anywhere. Matching is case-sensitive and literal: `.`, `%`, `_` and Unicode characters match exactly, without normalization or type conversion. Missing values never match. The same filter works inside `member` and relation selections, before counting, grouping and paging. Existing request limits apply.
+
 ## Follow a link either way
 
 `Asset.owner` points to a `Technician`. Starting at a technician, request their name, count just their tools (not cabinets), and expand a page of tools. No reverse field is stored or declared on `Technician`.

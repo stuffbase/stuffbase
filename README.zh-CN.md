@@ -75,4 +75,12 @@ cargo run --locked -p stuffbase --features http --example workshop
 
 查询根必须是实体或抽象类。用声明类限定字段，例如 `Asset.serial`；沿 Link 用 `>`，如 `Loan.equipment>Asset.serial`。`Tool.inspections[].station.room` 和 `Tool.inspections[].level` 可以用 `{"field":"Tool.inspections","member":[...]}` 要求同一成员命中。多值路径不能直接排序。命名值 `named` 保留应用名称，查询 `kind` 是底层标量。`scopes` 提供本段由外到内的集合边界，引用跳数和集合深度分别限制。
 
+要查找车间样例中序列号以 `-01` 或 `-02` 结尾的资产，可向 `POST /api/query` 发送：
+
+```json
+{"class":"Asset","filters":[{"field":"Asset.serial","op":"suffixAny","value":"-01,-02"}]}
+```
+
+`suffixAny` 适用于 `Text`、`Token` 及以它们为基础的命名标量。`value` 是单个字符串，用半角逗号分隔 1 至 16 个不重复的非空后缀，不接受 `end`。每项最多 128 个 UTF-8 字节，首尾不能有空白，任何位置都不能有控制字符。匹配区分大小写，`.`、`%`、`_` 和 Unicode 字符都按字面精确比较，不做规范化或类型转换；缺失值不匹配。同一条件可用于 `member` 和关联选择，在计数、分组和分页前生效。请求大小限制不变。
+
 新代码使用 `groups` 数组。计数按根实体去重，组可以重叠；下钻时追加该组完整的 `filters`，不能从显示标签或样本推测条件。`cards:true` 提供页面对象与组内样本，默认投影为普通对象，宿主可实现自己的投影。`group` 单字段形式仅用于旧客户端。查看[跨类型读写、事务、分组回放及边界测试](tests/independent.rs)。

@@ -15,6 +15,7 @@ mod paths;
 mod predicate;
 mod projection;
 mod reverse;
+mod suffix;
 #[cfg(test)]
 mod tests;
 
@@ -499,6 +500,9 @@ pub fn add_field(
     if nullable || many {
         ops.extend(["present", "missing"]);
     }
+    if matches!(kind, "Text" | "Token") {
+        ops.push(suffix::OP);
+    }
     let continuous = matches!(kind, "DateTime" | "UInt");
     let groupable = continuous || matches!(kind, "Link" | "Bool" | "Token");
     let orderable = continuous || matches!(kind, "Text" | "Token");
@@ -605,6 +609,9 @@ impl Field {
 
     fn bind(&self, text: &str, op: &str) -> Result<Sql> {
         ensure!(text.len() <= MAX_VALUE, "filter argument too long");
+        if op == suffix::OP {
+            suffix::validate(text)?;
+        }
         Ok(match self.kind {
             "UInt" | "Link" => {
                 ensure!(
@@ -670,6 +677,7 @@ impl Field {
             "present" => format!("{col} IS NOT NULL"),
             "eq" => format!("{col} = ?"),
             "contains" => format!("instr({col}, ?) > 0"),
+            suffix::OP => format!("ykb_suffix_any({col}, ?)"),
             "prefix" => format!("instr({col}, ?) = 1"),
             "gte" => format!("{col} >= ?"),
             "lte" => format!("{col} <= ?"),
@@ -823,6 +831,7 @@ fn prepare(adapter: &dyn Adapter, tx: &Connection, query: &Query) -> Result<Prep
         }
     }
     let (from, args) = query.scope(adapter, &table, &fields)?;
+    suffix::register(tx, query)?;
     Ok(Prepared {
         fields,
         filter_count,
@@ -918,8 +927,10 @@ pub(crate) fn in_transaction(
             Filter::Member(block) => uses_expression(&block.member, fields),
         })
     }
-    let count_in_page =
-        keys.is_empty() && (query.search.is_some() || uses_expression(&query.filters, &fields));
+    let count_in_page = keys.is_empty()
+        && (query.search.is_some()
+            || uses_expression(&query.filters, &fields)
+            || (group.is_none() && suffix::used(&query.filters)));
     let mut total = if count_in_page { 0 } else { count()? };
     if !keys.is_empty() {
         if let Some(page) = query.compound(

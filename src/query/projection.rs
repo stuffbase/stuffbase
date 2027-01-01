@@ -267,6 +267,7 @@ fn relation_sql(
     if !q.filters.is_empty() {
         source.push_str(" AND ");
         source.push_str(&predicate::compile(&q.filters, &fields, &table, &mut args)?);
+        suffix::register(tx, &q)?;
     }
     if !f.many {
         return Ok((format!("SELECT rel.id,c.id,1,1 {source}"), args));
